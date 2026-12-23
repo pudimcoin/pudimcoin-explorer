@@ -564,6 +564,11 @@ export class ExplorerIndexer {
     apply();
   }
 
+  getBlocksCount(): number {
+    const row = this.db.prepare('SELECT COUNT(*) as total FROM blocks').get() as { total: number };
+    return Number(row.total ?? 0);
+  }
+
   getLatestBlocks(limit = 20, offset = 0): BlockSummary[] {
     const rows = this.db
       .prepare('SELECT * FROM blocks ORDER BY height DESC LIMIT ? OFFSET ?')
@@ -606,13 +611,20 @@ export class ExplorerIndexer {
     return Number(row?.value ?? '0');
   }
 
-  getRichList(limit = 100): Array<{ rank: number; address: string; balanceSats: string }> {
+  getRichListCount(): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) as total FROM address_stats WHERE CAST(balance_sats AS INTEGER) > 0')
+      .get() as { total: number };
+    return Number(row.total ?? 0);
+  }
+
+  getRichList(limit = 25, offset = 0): Array<{ rank: number; address: string; balanceSats: string }> {
     const rows = this.db
       .prepare(
-        'SELECT address, balance_sats FROM address_stats WHERE CAST(balance_sats AS INTEGER) > 0 ORDER BY CAST(balance_sats AS INTEGER) DESC LIMIT ?',
+        'SELECT address, balance_sats FROM address_stats WHERE CAST(balance_sats AS INTEGER) > 0 ORDER BY CAST(balance_sats AS INTEGER) DESC LIMIT ? OFFSET ?',
       )
-      .all(limit) as Array<{ address: string; balance_sats: string }>;
-    return rows.map((r, i) => ({ rank: i + 1, address: r.address, balanceSats: r.balance_sats }));
+      .all(limit, offset) as Array<{ address: string; balance_sats: string }>;
+    return rows.map((r, i) => ({ rank: offset + i + 1, address: r.address, balanceSats: r.balance_sats }));
   }
 
   getAddressStats(address: string): (AddressStatRow & { rank: number | null }) | null {
@@ -626,16 +638,32 @@ export class ExplorerIndexer {
     return { ...row, rank: BigInt(row.balance_sats) > 0n ? rankRow.rank : null };
   }
 
-  getAddressHistory(address: string, limit = 50): HistoryRow[] {
-    return this.db
-      .prepare('SELECT txid, height, timestamp, amount_delta_sats, asset_label FROM tx_history WHERE address = ? ORDER BY height DESC LIMIT ?')
-      .all(address, limit) as HistoryRow[];
+  getAddressHistoryCount(address: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) as total FROM tx_history WHERE address = ?')
+      .get(address) as { total: number };
+    return Number(row.total ?? 0);
   }
 
-  getNftHistory(nftId: string, limit = 100): NftHistoryRow[] {
+  getAddressHistory(address: string, limit = 25, offset = 0): HistoryRow[] {
     return this.db
-      .prepare('SELECT * FROM nft_history WHERE nft_id = ? ORDER BY height DESC, rowid DESC LIMIT ?')
-      .all(nftId.toLowerCase(), limit) as NftHistoryRow[];
+      .prepare(
+        'SELECT txid, height, timestamp, amount_delta_sats, asset_label FROM tx_history WHERE address = ? ORDER BY height DESC, rowid DESC LIMIT ? OFFSET ?',
+      )
+      .all(address, limit, offset) as HistoryRow[];
+  }
+
+  getNftHistoryCount(nftId: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) as total FROM nft_history WHERE nft_id = ?')
+      .get(nftId.toLowerCase()) as { total: number };
+    return Number(row.total ?? 0);
+  }
+
+  getNftHistory(nftId: string, limit = 25, offset = 0): NftHistoryRow[] {
+    return this.db
+      .prepare('SELECT * FROM nft_history WHERE nft_id = ? ORDER BY height DESC, rowid DESC LIMIT ? OFFSET ?')
+      .all(nftId.toLowerCase(), limit, offset) as NftHistoryRow[];
   }
 
   getTxBlockInfo(txid: string): { height: number; hash: string } | null {

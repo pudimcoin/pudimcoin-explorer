@@ -37,6 +37,20 @@ function voutAddress(vout: RpcBlockTxVout): string | null {
   return null;
 }
 
+function parsePageParams(
+  q: { limit?: string; offset?: string },
+  defaultLimit: number,
+  maxLimit = 100,
+): { limit: number; offset: number } {
+  const parsedLimit = Number.parseInt(q.limit ?? String(defaultLimit), 10);
+  const limit = Number.isFinite(parsedLimit)
+    ? Math.min(Math.max(parsedLimit, 1), maxLimit)
+    : defaultLimit;
+  const parsedOffset = Number.parseInt(q.offset ?? '0', 10);
+  const offset = Number.isFinite(parsedOffset) ? Math.max(parsedOffset, 0) : 0;
+  return { limit, offset };
+}
+
 export function registerRoutes(
   app: FastifyInstance,
   env: AppEnv,
@@ -88,12 +102,13 @@ export function registerRoutes(
   });
 
   app.get('/api/blocks', async (req) => {
-    const q = req.query as { limit?: string; offset?: string };
-    const limit = Math.min(Math.max(Number.parseInt(q.limit ?? '20', 10) || 20, 1), 100);
-    const offset = Math.max(Number.parseInt(q.offset ?? '0', 10) || 0, 0);
+    const { limit, offset } = parsePageParams(req.query as { limit?: string; offset?: string }, 25);
     return BlocksListResponseSchema.parse({
       blocks: indexer.getLatestBlocks(limit, offset),
       totalHeight: indexer.getIndexedHeight(),
+      total: indexer.getBlocksCount(),
+      limit,
+      offset,
     });
   });
 
@@ -320,15 +335,21 @@ export function registerRoutes(
 
     const [profile, allNfts, listings, collections] = await Promise.all([
       rpc.getProfile(address),
-      rpc.listNfts(1000, 0),
-      rpc.listListings(1000, 0),
-      rpc.listCollections(1000, 0),
+      rpc.listAllNfts(),
+      rpc.listAllListings(),
+      rpc.listAllCollections(),
     ]);
+    const q = req.query as { historyLimit?: string; historyOffset?: string };
+    const { limit: historyLimit, offset: historyOffset } = parsePageParams(
+      { limit: q.historyLimit, offset: q.historyOffset },
+      25,
+    );
     const listingMap = new Map(listings.map((l) => [l.nft_id.toLowerCase(), l]));
     const collectionNameMap = new Map(collections.map((c) => [c.collection_id.toLowerCase(), c.name]));
     const stats = indexer.getAddressStats(address);
+    const historyTotal = indexer.getAddressHistoryCount(address);
     const tip = Math.max(indexer.getNodeHeight(), indexer.getIndexedHeight(), 0);
-    const history = indexer.getAddressHistory(address, 50).map((h) => ({
+    const history = indexer.getAddressHistory(address, historyLimit, historyOffset).map((h) => ({
       txid: h.txid,
       height: h.height,
       timestamp: h.timestamp,
@@ -372,12 +393,20 @@ export function registerRoutes(
       txCount: stats?.tx_count ?? 0,
       rank: stats?.rank ?? null,
       history,
+      historyTotal,
+      historyLimit,
+      historyOffset,
       nfts,
     });
   });
 
-  app.get('/api/richlist', async () => {
-    const [rows, handles] = await Promise.all([indexer.getRichList(100), rpc.listHandles(1000, 0)]);
+  app.get('/api/richlist', async (req) => {
+    const { limit, offset } = parsePageParams(req.query as { limit?: string; offset?: string }, 25);
+    const [rows, total, handles] = await Promise.all([
+      indexer.getRichList(limit, offset),
+      Promise.resolve(indexer.getRichListCount()),
+      rpc.listAllHandles(),
+    ]);
     const addrToHandle = new Map(handles.filter((h) => h.active).map((h) => [h.address, h.handle]));
     const supply = BigInt(indexer.getCirculatingSupplySats());
     const items = rows.map((r) => {
@@ -391,57 +420,67 @@ export function registerRoutes(
         sharePct,
       };
     });
-    return RichListResponseSchema.parse({ supplySats: supply.toString(), items });
+    return RichListResponseSchema.parse({
+      supplySats: supply.toString(),
+      items,
+      total,
+      limit,
+      offset,
+    });
   });
 
-  app.get('/api/handles', async () => {
-    const handles = await rpc.listHandles(500, 0);
+  app.get('/api/handles', async (req) => {
+    const { limit, offset } = parsePageParams(req.query as { limit?: string; offset?: string }, 25);
+    const allHandles = (await rpc.listAllHandles()).filter((h) => h.active);
+    const slice = allHandles.slice(offset, offset + limit);
     return HandlesResponseSchema.parse({
-      handles: handles
-        .filter((h) => h.active)
-        .map((h) => ({
-          handle: h.handle,
-          name: h.name,
-          address: h.address,
-          registeredHeight: h.registered_height,
-          txid: h.txid,
-        })),
+      handles: slice.map((h) => ({
+        handle: h.handle,
+        name: h.name,
+        address: h.address,
+        registeredHeight: h.registered_height,
+        txid: h.txid,
+      })),
+      total: allHandles.length,
+      limit,
+      offset,
     });
   });
 
   app.get('/api/nfts', async (req) => {
-    const onlyListed = (req.query as { listed?: string }).listed === 'true';
+    const q = req.query as { listed?: string; limit?: string; offset?: string };
+    const onlyListed = q.listed === 'true';
+    const { limit, offset } = parsePageParams(q, 24);
     const [allNfts, listings, collections] = await Promise.all([
-      rpc.listNfts(1000, 0),
-      rpc.listListings(1000, 0),
-      rpc.listCollections(1000, 0),
+      rpc.listAllNfts(),
+      rpc.listAllListings(),
+      rpc.listAllCollections(),
     ]);
     const listingMap = new Map(listings.map((l) => [l.nft_id.toLowerCase(), l]));
     const collectionNameMap = new Map(collections.map((c) => [c.collection_id.toLowerCase(), c.name]));
-    const nfts = allNfts
-      .filter((n) => n.active && (!onlyListed || n.listed))
-      .map((n) => {
-        const lst = listingMap.get(n.nft_id.toLowerCase());
-        return {
-          nftId: n.nft_id,
-          collectionId: n.collection_id ?? '',
-          collectionName: n.collection_id ? (collectionNameMap.get(n.collection_id.toLowerCase()) ?? null) : null,
-          name: n.name,
-          description: n.description,
-          uri: n.uri,
-          contentHash: n.content_hash ?? '',
-          ownerAddress: n.owner_address,
-          ownerHandle: n.owner_handle || null,
-          creatorAddress: n.creator_address,
-          creatorHandle: n.creator_handle || null,
-          listed: Boolean(n.listed),
-          listPriceSats: lst ? pudimToSats(lst.price).toString() : null,
-          restricted: Boolean(lst?.restricted),
-          mintedHeight: n.minted_height,
-          updatedHeight: n.updated_height,
-        };
-      });
-    return NftsResponseSchema.parse({ nfts });
+    const filtered = allNfts.filter((n) => n.active && (!onlyListed || n.listed));
+    const nfts = filtered.slice(offset, offset + limit).map((n) => {
+      const lst = listingMap.get(n.nft_id.toLowerCase());
+      return {
+        nftId: n.nft_id,
+        collectionId: n.collection_id ?? '',
+        collectionName: n.collection_id ? (collectionNameMap.get(n.collection_id.toLowerCase()) ?? null) : null,
+        name: n.name,
+        description: n.description,
+        uri: n.uri,
+        contentHash: n.content_hash ?? '',
+        ownerAddress: n.owner_address,
+        ownerHandle: n.owner_handle || null,
+        creatorAddress: n.creator_address,
+        creatorHandle: n.creator_handle || null,
+        listed: Boolean(n.listed),
+        listPriceSats: lst ? pudimToSats(lst.price).toString() : null,
+        restricted: Boolean(lst?.restricted),
+        mintedHeight: n.minted_height,
+        updatedHeight: n.updated_height,
+      };
+    });
+    return NftsResponseSchema.parse({ nfts, total: filtered.length, limit, offset });
   });
 
   app.get('/api/nft/:id', async (req, reply) => {
@@ -449,9 +488,15 @@ export function registerRoutes(
     if (!/^[0-9a-f]{64}$/.test(nftId)) {
       return reply.status(400).send({ error: 'ID de NFT inválido.' });
     }
-    const [nft, handles] = await Promise.all([rpc.getNft(nftId), rpc.listHandles(1000, 0)]);
+    const q = req.query as { historyLimit?: string; historyOffset?: string };
+    const { limit: historyLimit, offset: historyOffset } = parsePageParams(
+      { limit: q.historyLimit, offset: q.historyOffset },
+      25,
+    );
+    const [nft, handles] = await Promise.all([rpc.getNft(nftId), rpc.listAllHandles()]);
     const addrToHandle = new Map(handles.filter((h) => h.active).map((h) => [h.address, h.handle]));
-    const historyRows = indexer.getNftHistory(nftId, 100);
+    const historyTotal = indexer.getNftHistoryCount(nftId);
+    const historyRows = indexer.getNftHistory(nftId, historyLimit, historyOffset);
     const tip = Math.max(indexer.getNodeHeight(), indexer.getIndexedHeight(), 0);
     const history = historyRows.map((h) => ({
       txid: h.txid,
@@ -540,6 +585,9 @@ export function registerRoutes(
         allowedBuyers: [],
         collection,
         history,
+        historyTotal,
+        historyLimit,
+        historyOffset,
       });
     }
 
@@ -584,50 +632,53 @@ export function registerRoutes(
           }
         : null,
       history,
+      historyTotal,
+      historyLimit,
+      historyOffset,
     });
   });
 
-  app.get('/api/collections', async () => {
+  app.get('/api/collections', async (req) => {
+    const { limit, offset } = parsePageParams(req.query as { limit?: string; offset?: string }, 18);
     const [collections, allNfts, listings, handles] = await Promise.all([
-      rpc.listCollections(1000, 0),
-      rpc.listNfts(1000, 0),
-      rpc.listListings(1000, 0),
-      rpc.listHandles(1000, 0),
+      rpc.listAllCollections(),
+      rpc.listAllNfts(),
+      rpc.listAllListings(),
+      rpc.listAllHandles(),
     ]);
     const addrToHandle = new Map(handles.filter((h) => h.active).map((h) => [h.address, h.handle]));
     const listingMap = new Map(listings.map((l) => [l.nft_id.toLowerCase(), l]));
-    const items = collections
-      .filter((c) => c.active)
-      .map((c) => {
-        const colId = c.collection_id.toLowerCase();
-        const colNfts = allNfts.filter((n) => n.active && n.collection_id.toLowerCase() === colId);
-        let listedCount = 0;
-        let floor: bigint | null = null;
-        for (const n of colNfts) {
-          const lst = listingMap.get(n.nft_id.toLowerCase());
-          if (lst) {
-            listedCount += 1;
-            const p = pudimToSats(lst.price);
-            if (floor === null || p < floor) floor = p;
-          }
+    const activeCols = collections.filter((c) => c.active);
+    const items = activeCols.slice(offset, offset + limit).map((c) => {
+      const colId = c.collection_id.toLowerCase();
+      const colNfts = allNfts.filter((n) => n.active && n.collection_id.toLowerCase() === colId);
+      let listedCount = 0;
+      let floor: bigint | null = null;
+      for (const n of colNfts) {
+        const lst = listingMap.get(n.nft_id.toLowerCase());
+        if (lst) {
+          listedCount += 1;
+          const p = pudimToSats(lst.price);
+          if (floor === null || p < floor) floor = p;
         }
-        return {
-          collectionId: c.collection_id,
-          name: c.name,
-          description: c.description,
-          creatorAddress: c.creator_address,
-          creatorHandle: addrToHandle.get(c.creator_address) ?? null,
-          maxSupply: c.max_supply,
-          mintedCount: c.minted_count,
-          txid: c.txid,
-          createdHeight: c.created_height,
-          active: Boolean(c.active),
-          listedCount,
-          floorPriceSats: floor !== null ? floor.toString() : null,
-          previewUris: colNfts.slice(0, 4).map((n) => n.uri),
-        };
-      });
-    return CollectionsResponseSchema.parse({ collections: items });
+      }
+      return {
+        collectionId: c.collection_id,
+        name: c.name,
+        description: c.description,
+        creatorAddress: c.creator_address,
+        creatorHandle: addrToHandle.get(c.creator_address) ?? null,
+        maxSupply: c.max_supply,
+        mintedCount: c.minted_count,
+        txid: c.txid,
+        createdHeight: c.created_height,
+        active: Boolean(c.active),
+        listedCount,
+        floorPriceSats: floor !== null ? floor.toString() : null,
+        previewUris: colNfts.slice(0, 4).map((n) => n.uri),
+      };
+    });
+    return CollectionsResponseSchema.parse({ collections: items, total: activeCols.length, limit, offset });
   });
 
   app.get('/api/collection/:id', async (req, reply) => {
@@ -635,11 +686,12 @@ export function registerRoutes(
     if (!/^[0-9a-f]{64}$/.test(colId)) {
       return reply.status(400).send({ error: 'ID de coleção inválido.' });
     }
+    const { limit, offset } = parsePageParams(req.query as { limit?: string; offset?: string }, 24);
     const [col, allNfts, listings, handles] = await Promise.all([
       rpc.getCollection(colId),
-      rpc.listNfts(1000, 0, colId),
-      rpc.listListings(1000, 0),
-      rpc.listHandles(1000, 0),
+      rpc.listAllNfts(colId),
+      rpc.listAllListings(),
+      rpc.listAllHandles(),
     ]);
     if (!col) {
       return reply.status(404).send({ error: 'Coleção não encontrada.' });
@@ -657,7 +709,7 @@ export function registerRoutes(
         if (floor === null || p < floor) floor = p;
       }
     }
-    const nfts = activeNfts.map((n) => {
+    const nfts = activeNfts.slice(offset, offset + limit).map((n) => {
       const lst = listingMap.get(n.nft_id.toLowerCase());
       return {
         nftId: n.nft_id,
@@ -692,15 +744,20 @@ export function registerRoutes(
         active: Boolean(col.active),
         listedCount,
         floorPriceSats: floor !== null ? floor.toString() : null,
-        previewUris: nfts.slice(0, 4).map((n) => n.uri),
+        previewUris: activeNfts.slice(0, 4).map((n) => n.uri),
       },
       nfts,
+      nftsTotal: activeNfts.length,
+      limit,
+      offset,
     });
   });
 
-  app.get('/api/mempool', async () => {
+  app.get('/api/mempool', async (req) => {
+    const { limit, offset } = parsePageParams(req.query as { limit?: string; offset?: string }, 25);
     const [info, verbose] = await Promise.all([rpc.getMempoolInfo(), rpc.getRawMempoolVerbose()]);
-    const entries = Object.entries(verbose).slice(0, 50);
+    const allEntries = Object.entries(verbose).sort((a, b) => (b[1].time ?? 0) - (a[1].time ?? 0));
+    const entries = allEntries.slice(offset, offset + limit);
     const items = await Promise.all(
       entries.map(async ([txid, e]) => {
         let assetLabel: string | null = null;
@@ -727,9 +784,11 @@ export function registerRoutes(
       }),
     );
     return MempoolResponseSchema.parse({
-      count: info.size ?? items.length,
+      count: info.size ?? allEntries.length,
       bytes: info.bytes ?? 0,
       items,
+      limit,
+      offset,
     });
   });
 
@@ -981,7 +1040,7 @@ export function registerRoutes(
     }
 
     results.sort((a, b) => b.score - a.score || (b.height ?? 0) - (a.height ?? 0));
-    const topResults = results.slice(0, 80);
+    const topResults = results.slice(0, 500);
     const counts = {
       all: topResults.length,
       block: 0,

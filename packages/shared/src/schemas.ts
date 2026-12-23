@@ -49,6 +49,9 @@ export const BlockSummarySchema = z.object({
 export const BlocksListResponseSchema = z.object({
   blocks: z.array(BlockSummarySchema),
   totalHeight: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  offset: z.number().int().nonnegative(),
 });
 
 export const TxIoSchema = z.object({
@@ -177,6 +180,9 @@ export const CollectionPublicSchema = z.object({
 
 export const CollectionsResponseSchema = z.object({
   collections: z.array(CollectionPublicSchema),
+  total: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  offset: z.number().int().nonnegative(),
 });
 
 export const NftHistoryItemSchema = z.object({
@@ -217,11 +223,17 @@ export const NftDetailSchema = NftPublicSchema.extend({
     })
     .nullable(),
   history: z.array(NftHistoryItemSchema),
+  historyTotal: z.number().int().nonnegative(),
+  historyLimit: z.number().int().positive(),
+  historyOffset: z.number().int().nonnegative(),
 });
 
 export const CollectionDetailSchema = z.object({
   collection: CollectionPublicSchema,
   nfts: z.array(NftPublicSchema),
+  nftsTotal: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  offset: z.number().int().nonnegative(),
 });
 
 export const AddressDetailSchema = z.object({
@@ -235,6 +247,9 @@ export const AddressDetailSchema = z.object({
   txCount: z.number().int().nonnegative(),
   rank: z.number().int().positive().nullable(),
   history: z.array(AddressHistoryItemSchema),
+  historyTotal: z.number().int().nonnegative(),
+  historyLimit: z.number().int().positive(),
+  historyOffset: z.number().int().nonnegative(),
   nfts: z.array(NftPublicSchema),
 });
 
@@ -249,6 +264,9 @@ export const RichListItemSchema = z.object({
 export const RichListResponseSchema = z.object({
   supplySats: z.string().regex(/^\d+$/),
   items: z.array(RichListItemSchema),
+  total: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  offset: z.number().int().nonnegative(),
 });
 
 export const HandleListItemSchema = z.object({
@@ -261,10 +279,16 @@ export const HandleListItemSchema = z.object({
 
 export const HandlesResponseSchema = z.object({
   handles: z.array(HandleListItemSchema),
+  total: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  offset: z.number().int().nonnegative(),
 });
 
 export const NftsResponseSchema = z.object({
   nfts: z.array(NftPublicSchema),
+  total: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  offset: z.number().int().nonnegative(),
 });
 
 export const MempoolItemSchema = z.object({
@@ -279,6 +303,8 @@ export const MempoolResponseSchema = z.object({
   count: z.number().int().nonnegative(),
   bytes: z.number().int().nonnegative(),
   items: z.array(MempoolItemSchema),
+  limit: z.number().int().positive(),
+  offset: z.number().int().nonnegative(),
 });
 
 export const PeerItemSchema = z.object({

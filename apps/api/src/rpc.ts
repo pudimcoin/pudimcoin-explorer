@@ -221,6 +221,16 @@ export class PudimRpcClient {
     }
   }
 
+  async listAllHandles(batchSize = 1000, maxItems = 50_000): Promise<RpcHandleItem[]> {
+    const out: RpcHandleItem[] = [];
+    for (let skip = 0; skip < maxItems; skip += batchSize) {
+      const batch = await this.listHandles(batchSize, skip);
+      out.push(...batch);
+      if (batch.length < batchSize) break;
+    }
+    return out;
+  }
+
   async getProfile(query: string): Promise<RpcProfileResult | null> {
     try {
       return await this.call<RpcProfileResult>('getprofile', [query]);
@@ -247,6 +257,16 @@ export class PudimRpcClient {
     }
   }
 
+  async listAllCollections(batchSize = 1000, maxItems = 50_000): Promise<RpcCollectionItem[]> {
+    const out: RpcCollectionItem[] = [];
+    for (let skip = 0; skip < maxItems; skip += batchSize) {
+      const batch = await this.listCollections(batchSize, skip);
+      out.push(...batch);
+      if (batch.length < batchSize) break;
+    }
+    return out;
+  }
+
   async getNft(nftId: string): Promise<RpcNftItem | null> {
     try {
       return await this.call<RpcNftItem>('getnft', [nftId]);
@@ -264,6 +284,16 @@ export class PudimRpcClient {
     }
   }
 
+  async listAllNfts(collectionId?: string, batchSize = 1000, maxItems = 50_000): Promise<RpcNftItem[]> {
+    const out: RpcNftItem[] = [];
+    for (let skip = 0; skip < maxItems; skip += batchSize) {
+      const batch = await this.listNfts(batchSize, skip, collectionId);
+      out.push(...batch);
+      if (batch.length < batchSize) break;
+    }
+    return out;
+  }
+
   async getListing(nftId: string): Promise<RpcListingItem | null> {
     try {
       return await this.call<RpcListingItem>('getlisting', [nftId]);
@@ -279,5 +309,15 @@ export class PudimRpcClient {
     } catch {
       return [];
     }
+  }
+
+  async listAllListings(batchSize = 1000, maxItems = 50_000): Promise<RpcListingItem[]> {
+    const out: RpcListingItem[] = [];
+    for (let skip = 0; skip < maxItems; skip += batchSize) {
+      const batch = await this.listListings(batchSize, skip);
+      out.push(...batch);
+      if (batch.length < batchSize) break;
+    }
+    return out;
   }
 }

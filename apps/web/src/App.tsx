@@ -39,6 +39,7 @@ import type {
 import { explorerApi } from './api/client';
 import { LineChart } from './components/LineChart';
 import { NftPreview } from './components/NftPreview';
+import { Pagination } from './components/Pagination';
 import {
   formatBytes,
   formatDateTime,
@@ -196,6 +197,18 @@ function StatCard({ label, value, sub }: { label: string; value: string; sub?: s
   );
 }
 
+const BLOCKS_PAGE_SIZE = 25;
+const BLOCK_TXS_PAGE_SIZE = 25;
+const HISTORY_PAGE_SIZE = 25;
+const ADDRESS_NFTS_PAGE_SIZE = 12;
+const RICHLIST_PAGE_SIZE = 25;
+const HANDLES_PAGE_SIZE = 25;
+const NFTS_PAGE_SIZE = 24;
+const COLLECTIONS_PAGE_SIZE = 18;
+const MEMPOOL_PAGE_SIZE = 25;
+const PEERS_PAGE_SIZE = 25;
+const SEARCH_PAGE_SIZE = 20;
+
 export function App() {
   const [route, setRoute] = useState<Route>(() => parseHash());
   const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'));
@@ -212,15 +225,36 @@ export function App() {
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [charts, setCharts] = useState<ChartPoint[]>([]);
   const [latestBlocks, setLatestBlocks] = useState<BlockSummary[]>([]);
-  const [blocksPage, setBlocksPage] = useState(0);
+  const [blocksTotal, setBlocksTotal] = useState(0);
+  const [blocksPage, setBlocksPage] = useState(1);
+  const [blockTxPage, setBlockTxPage] = useState(1);
+  const [addressHistoryPage, setAddressHistoryPage] = useState(1);
+  const [addressNftsPage, setAddressNftsPage] = useState(1);
+  const [richListPage, setRichListPage] = useState(1);
+  const [handlesPage, setHandlesPage] = useState(1);
+  const [nftsPage, setNftsPage] = useState(1);
+  const [nftHistoryPage, setNftHistoryPage] = useState(1);
+  const [collectionsPage, setCollectionsPage] = useState(1);
+  const [collectionNftsPage, setCollectionNftsPage] = useState(1);
+  const [mempoolPage, setMempoolPage] = useState(1);
+  const [peersPage, setPeersPage] = useState(1);
+  const [searchPage, setSearchPage] = useState(1);
   const routeRef = useRef<Route>(route);
   const blocksPageRef = useRef<number>(blocksPage);
+  const richListPageRef = useRef<number>(richListPage);
+  const mempoolPageRef = useRef<number>(mempoolPage);
   useEffect(() => {
     routeRef.current = route;
   }, [route]);
   useEffect(() => {
     blocksPageRef.current = blocksPage;
   }, [blocksPage]);
+  useEffect(() => {
+    richListPageRef.current = richListPage;
+  }, [richListPage]);
+  useEffect(() => {
+    mempoolPageRef.current = mempoolPage;
+  }, [mempoolPage]);
   const [blockDetail, setBlockDetail] = useState<BlockDetail | null>(null);
   const [txDetail, setTxDetail] = useState<TxDetail | null>(null);
   const [addressDetail, setAddressDetail] = useState<AddressDetail | null>(null);
@@ -238,8 +272,17 @@ export function App() {
 
   useEffect(() => {
     const onHash = () => {
-      setRoute(parseHash());
+      const next = parseHash();
+      setRoute(next);
       setSearchOpen(false);
+      if (next.name === 'block') setBlockTxPage(1);
+      if (next.name === 'address') {
+        setAddressHistoryPage(1);
+        setAddressNftsPage(1);
+      }
+      if (next.name === 'nft') setNftHistoryPage(1);
+      if (next.name === 'collection') setCollectionNftsPage(1);
+      if (next.name === 'search') setSearchPage(1);
       window.scrollTo({ top: 0 });
     };
     window.addEventListener('hashchange', onHash);
@@ -314,16 +357,31 @@ export function App() {
         if (msg.type === 'block') {
           void loadHome();
           if (cur.name === 'blocks') {
-            void explorerApi.getBlocks(25, blocksPageRef.current * 25).then((b) => setLatestBlocks(b.blocks)).catch(() => {});
+            void explorerApi
+              .getBlocks(BLOCKS_PAGE_SIZE, (blocksPageRef.current - 1) * BLOCKS_PAGE_SIZE)
+              .then((b) => {
+                setLatestBlocks(b.blocks);
+                setBlocksTotal(b.total);
+              })
+              .catch(() => {});
           } else if (cur.name === 'mempool') {
-            void explorerApi.getMempool().then(setMempool).catch(() => {});
+            void explorerApi
+              .getMempool(MEMPOOL_PAGE_SIZE, (mempoolPageRef.current - 1) * MEMPOOL_PAGE_SIZE)
+              .then(setMempool)
+              .catch(() => {});
           } else if (cur.name === 'richlist') {
-            void explorerApi.getRichList().then(setRichList).catch(() => {});
+            void explorerApi
+              .getRichList(RICHLIST_PAGE_SIZE, (richListPageRef.current - 1) * RICHLIST_PAGE_SIZE)
+              .then(setRichList)
+              .catch(() => {});
           }
         } else if (msg.type === 'mempool') {
           void explorerApi.getStats().then(setStats).catch(() => {});
           if (cur.name === 'mempool') {
-            void explorerApi.getMempool().then(setMempool).catch(() => {});
+            void explorerApi
+              .getMempool(MEMPOOL_PAGE_SIZE, (mempoolPageRef.current - 1) * MEMPOOL_PAGE_SIZE)
+              .then(setMempool)
+              .catch(() => {});
           }
         }
       } catch {
@@ -342,8 +400,11 @@ export function App() {
         if (route.name === 'home') {
           await loadHome();
         } else if (route.name === 'blocks') {
-          const b = await explorerApi.getBlocks(25, blocksPage * 25);
-          if (active) setLatestBlocks(b.blocks);
+          const b = await explorerApi.getBlocks(BLOCKS_PAGE_SIZE, (blocksPage - 1) * BLOCKS_PAGE_SIZE);
+          if (active) {
+            setLatestBlocks(b.blocks);
+            setBlocksTotal(b.total);
+          }
         } else if (route.name === 'block') {
           const b = await explorerApi.getBlock(route.id);
           if (active) setBlockDetail(b);
@@ -351,10 +412,14 @@ export function App() {
           const t = await explorerApi.getTx(route.txid);
           if (active) setTxDetail(t);
         } else if (route.name === 'address') {
-          const a = await explorerApi.getAddress(route.query);
+          const a = await explorerApi.getAddress(
+            route.query,
+            HISTORY_PAGE_SIZE,
+            (addressHistoryPage - 1) * HISTORY_PAGE_SIZE,
+          );
           if (active) setAddressDetail(a);
         } else if (route.name === 'richlist') {
-          const r = await explorerApi.getRichList();
+          const r = await explorerApi.getRichList(RICHLIST_PAGE_SIZE, (richListPage - 1) * RICHLIST_PAGE_SIZE);
           if (active) setRichList(r);
         } else if (route.name === 'search') {
           setSearchInput(route.query);
@@ -362,25 +427,37 @@ export function App() {
           setSearchMinHeight('');
           setSearchMaxHeight('');
           setSearchSort('relevance');
+          setSearchPage(1);
           const res = await explorerApi.search(route.query);
           if (active) setSearchResponse(res);
         } else if (route.name === 'handles') {
-          const h = await explorerApi.getHandles();
+          const h = await explorerApi.getHandles(HANDLES_PAGE_SIZE, (handlesPage - 1) * HANDLES_PAGE_SIZE);
           if (active) setHandles(h);
         } else if (route.name === 'nfts') {
-          const n = await explorerApi.getNfts(onlyListedNfts);
+          const n = await explorerApi.getNfts(onlyListedNfts, NFTS_PAGE_SIZE, (nftsPage - 1) * NFTS_PAGE_SIZE);
           if (active) setNfts(n);
         } else if (route.name === 'nft') {
-          const n = await explorerApi.getNft(route.id);
+          const n = await explorerApi.getNft(
+            route.id,
+            HISTORY_PAGE_SIZE,
+            (nftHistoryPage - 1) * HISTORY_PAGE_SIZE,
+          );
           if (active) setNftDetail(n);
         } else if (route.name === 'collections') {
-          const c = await explorerApi.getCollections();
+          const c = await explorerApi.getCollections(
+            COLLECTIONS_PAGE_SIZE,
+            (collectionsPage - 1) * COLLECTIONS_PAGE_SIZE,
+          );
           if (active) setCollections(c);
         } else if (route.name === 'collection') {
-          const c = await explorerApi.getCollection(route.id);
+          const c = await explorerApi.getCollection(
+            route.id,
+            NFTS_PAGE_SIZE,
+            (collectionNftsPage - 1) * NFTS_PAGE_SIZE,
+          );
           if (active) setCollectionDetail(c);
         } else if (route.name === 'mempool') {
-          const m = await explorerApi.getMempool();
+          const m = await explorerApi.getMempool(MEMPOOL_PAGE_SIZE, (mempoolPage - 1) * MEMPOOL_PAGE_SIZE);
           if (active) setMempool(m);
         } else if (route.name === 'peers') {
           const p = await explorerApi.getPeers();
@@ -396,7 +473,20 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [route, blocksPage, onlyListedNfts, loadHome]);
+  }, [
+    route,
+    blocksPage,
+    addressHistoryPage,
+    richListPage,
+    handlesPage,
+    nftsPage,
+    onlyListedNfts,
+    nftHistoryPage,
+    collectionsPage,
+    collectionNftsPage,
+    mempoolPage,
+    loadHome,
+  ]);
 
   function handleSearch(e: FormEvent) {
     e.preventDefault();
@@ -672,25 +762,8 @@ export function App() {
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
               <h1 className="flex items-center gap-2 text-base font-bold">
                 <Blocks className="h-4 w-4 text-amber-500" />
-                Blocos
+                Blocos ({blocksTotal})
               </h1>
-              <div className="flex items-center gap-2 text-xs">
-                <button
-                  disabled={blocksPage === 0}
-                  onClick={() => setBlocksPage((p) => Math.max(0, p - 1))}
-                  className="cursor-pointer rounded border border-slate-300 px-2.5 py-1 disabled:opacity-40 dark:border-slate-700"
-                >
-                  Anteriores
-                </button>
-                <span className="font-mono text-slate-500">Pág. {blocksPage + 1}</span>
-                <button
-                  disabled={latestBlocks.length < 25}
-                  onClick={() => setBlocksPage((p) => p + 1)}
-                  className="cursor-pointer rounded border border-slate-300 px-2.5 py-1 disabled:opacity-40 dark:border-slate-700"
-                >
-                  Próximos
-                </button>
-              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -722,6 +795,15 @@ export function App() {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              page={blocksPage}
+              pageSize={BLOCKS_PAGE_SIZE}
+              total={blocksTotal}
+              onPageChange={(p) => {
+                setBlocksPage(p);
+                window.scrollTo({ top: 0 });
+              }}
+            />
           </section>
         )}
 
@@ -771,27 +853,35 @@ export function App() {
                 Transações ({blockDetail.txs.length})
               </h2>
               <ul className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                {blockDetail.txs.map((tx) => (
-                  <li key={tx.txid} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <a href={`#/tx/${tx.txid}`} className="truncate font-mono text-sky-600 hover:underline dark:text-sky-400">
-                        {shorten(tx.txid, 14, 12)}
-                      </a>
-                      {tx.isCoinbase && (
-                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-                          COINBASE
-                        </span>
-                      )}
-                      {tx.assetLabel && (
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
-                          {tx.assetLabel}
-                        </span>
-                      )}
-                    </div>
-                    <span className="font-mono font-semibold">{formatPudim(tx.totalOutputSats, 4)} PUDIM</span>
-                  </li>
-                ))}
+                {blockDetail.txs
+                  .slice((blockTxPage - 1) * BLOCK_TXS_PAGE_SIZE, blockTxPage * BLOCK_TXS_PAGE_SIZE)
+                  .map((tx) => (
+                    <li key={tx.txid} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <a href={`#/tx/${tx.txid}`} className="truncate font-mono text-sky-600 hover:underline dark:text-sky-400">
+                          {shorten(tx.txid, 14, 12)}
+                        </a>
+                        {tx.isCoinbase && (
+                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                            COINBASE
+                          </span>
+                        )}
+                        {tx.assetLabel && (
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                            {tx.assetLabel}
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono font-semibold">{formatPudim(tx.totalOutputSats, 4)} PUDIM</span>
+                    </li>
+                  ))}
               </ul>
+              <Pagination
+                page={blockTxPage}
+                pageSize={BLOCK_TXS_PAGE_SIZE}
+                total={blockDetail.txs.length}
+                onPageChange={setBlockTxPage}
+              />
             </div>
           </div>
         )}
@@ -995,48 +1085,68 @@ export function App() {
             </div>
 
             {addressDetail.nfts.length > 0 && (
-              <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#161b22]">
-                <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-                  <ImageIcon className="h-4 w-4 text-amber-500" />
-                  NFTs ({addressDetail.nfts.length})
-                </h2>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  {addressDetail.nfts.map((n) => (
-                    <NftCard key={n.nftId} n={n} />
-                  ))}
+              <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#161b22]">
+                <div className="p-4">
+                  <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+                    <ImageIcon className="h-4 w-4 text-amber-500" />
+                    NFTs ({addressDetail.nfts.length})
+                  </h2>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    {addressDetail.nfts
+                      .slice((addressNftsPage - 1) * ADDRESS_NFTS_PAGE_SIZE, addressNftsPage * ADDRESS_NFTS_PAGE_SIZE)
+                      .map((n) => (
+                        <NftCard key={n.nftId} n={n} />
+                      ))}
+                  </div>
                 </div>
+                <Pagination
+                  page={addressNftsPage}
+                  pageSize={ADDRESS_NFTS_PAGE_SIZE}
+                  total={addressDetail.nfts.length}
+                  onPageChange={setAddressNftsPage}
+                />
               </section>
             )}
 
             <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#161b22]">
               <h2 className="border-b border-slate-200 px-4 py-3 text-sm font-semibold dark:border-slate-800">
-                Histórico ({addressDetail.history.length})
+                Histórico ({addressDetail.historyTotal})
               </h2>
-              <ul className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                {addressDetail.history.map((h) => (
-                  <li key={h.txid} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <a href={`#/tx/${h.txid}`} className="font-mono text-sky-600 hover:underline dark:text-sky-400">
-                        {shorten(h.txid, 12, 10)}
-                      </a>
-                      {h.assetLabel && (
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
-                          {h.assetLabel}
-                        </span>
-                      )}
-                      <span className="text-slate-500 dark:text-slate-400">{formatDateTime(h.timestamp)}</span>
-                    </div>
-                    <span
-                      className={`font-mono font-semibold ${
-                        BigInt(h.amountDeltaSats) >= 0n ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'
-                      }`}
-                    >
-                      {BigInt(h.amountDeltaSats) >= 0n ? '+' : ''}
-                      {formatPudim(h.amountDeltaSats, 4)} PUDIM
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              {addressDetail.history.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-500">Nenhuma transação registrada para este endereço.</p>
+              ) : (
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {addressDetail.history.map((h) => (
+                    <li key={h.txid} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <a href={`#/tx/${h.txid}`} className="font-mono text-sky-600 hover:underline dark:text-sky-400">
+                          {shorten(h.txid, 12, 10)}
+                        </a>
+                        {h.assetLabel && (
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                            {h.assetLabel}
+                          </span>
+                        )}
+                        <span className="text-slate-500 dark:text-slate-400">{formatDateTime(h.timestamp)}</span>
+                      </div>
+                      <span
+                        className={`font-mono font-semibold ${
+                          BigInt(h.amountDeltaSats) >= 0n ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'
+                        }`}
+                      >
+                        {BigInt(h.amountDeltaSats) >= 0n ? '+' : ''}
+                        {formatPudim(h.amountDeltaSats, 4)} PUDIM
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <Pagination
+                page={addressHistoryPage}
+                pageSize={HISTORY_PAGE_SIZE}
+                total={addressDetail.historyTotal}
+                onPageChange={setAddressHistoryPage}
+              />
             </section>
           </div>
         )}
@@ -1046,7 +1156,7 @@ export function App() {
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
               <h1 className="flex items-center gap-2 text-base font-bold">
                 <Trophy className="h-4 w-4 text-amber-500" />
-                Rich List (Top 100)
+                Rich List ({richList.total})
               </h1>
               <span className="font-mono text-xs text-slate-500">
                 Supply: {formatPudim(richList.supplySats, 2)} PUDIM
@@ -1083,6 +1193,15 @@ export function App() {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              page={richListPage}
+              pageSize={RICHLIST_PAGE_SIZE}
+              total={richList.total}
+              onPageChange={(p) => {
+                setRichListPage(p);
+                window.scrollTo({ top: 0 });
+              }}
+            />
           </section>
         )}
 
@@ -1132,7 +1251,10 @@ export function App() {
                   ).map(([key, label]) => (
                     <button
                       key={key}
-                      onClick={() => setSearchFilter(key)}
+                      onClick={() => {
+                        setSearchFilter(key);
+                        setSearchPage(1);
+                      }}
                       className={`cursor-pointer rounded-lg px-2.5 py-1 font-semibold transition ${
                         searchFilter === key
                           ? 'bg-amber-500 text-slate-950'
@@ -1150,7 +1272,10 @@ export function App() {
                     type="number"
                     min="0"
                     value={searchMinHeight}
-                    onChange={(e) => setSearchMinHeight(e.target.value)}
+                    onChange={(e) => {
+                      setSearchMinHeight(e.target.value);
+                      setSearchPage(1);
+                    }}
                     placeholder="Altura mín."
                     className="w-28 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-mono text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-[#0d1117]"
                   />
@@ -1158,13 +1283,19 @@ export function App() {
                     type="number"
                     min="0"
                     value={searchMaxHeight}
-                    onChange={(e) => setSearchMaxHeight(e.target.value)}
+                    onChange={(e) => {
+                      setSearchMaxHeight(e.target.value);
+                      setSearchPage(1);
+                    }}
                     placeholder="Altura máx."
                     className="w-28 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-mono text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-[#0d1117]"
                   />
                   <select
                     value={searchSort}
-                    onChange={(e) => setSearchSort(e.target.value as 'relevance' | 'height_desc' | 'height_asc')}
+                    onChange={(e) => {
+                      setSearchSort(e.target.value as 'relevance' | 'height_desc' | 'height_asc');
+                      setSearchPage(1);
+                    }}
                     className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-[#0d1117]"
                   >
                     <option value="relevance">Mais relevante</option>
@@ -1178,6 +1309,7 @@ export function App() {
                         setSearchMinHeight('');
                         setSearchMaxHeight('');
                         setSearchSort('relevance');
+                        setSearchPage(1);
                       }}
                       className="cursor-pointer rounded-lg px-2 py-1 text-[11px] font-medium text-amber-600 hover:underline dark:text-amber-400"
                     >
@@ -1198,49 +1330,65 @@ export function App() {
                 </p>
               </div>
             ) : (
-              <div className="space-y-2.5">
-                {filteredSearchResults.map((item) => {
-                  const meta = SEARCH_KIND_META[item.kind];
-                  return (
-                    <a
-                      key={`${item.kind}-${item.id}`}
-                      href={searchItemHref(item)}
-                      className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 transition hover:border-amber-500/60 dark:border-slate-800 dark:bg-[#161b22]"
-                    >
-                      {item.uri && (
-                        <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg">
-                          <NftPreview uri={item.uri} alt={item.title} />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${meta.className}`}>
-                            {meta.label}
-                          </span>
-                          <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
-                            {item.title}
-                          </span>
-                          {item.badge && (
-                            <span className="rounded border border-slate-300 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:border-slate-700 dark:text-slate-300">
-                              {item.badge}
-                            </span>
+              <div className="space-y-3">
+                <div className="space-y-2.5">
+                  {filteredSearchResults
+                    .slice((searchPage - 1) * SEARCH_PAGE_SIZE, searchPage * SEARCH_PAGE_SIZE)
+                    .map((item) => {
+                      const meta = SEARCH_KIND_META[item.kind];
+                      return (
+                        <a
+                          key={`${item.kind}-${item.id}`}
+                          href={searchItemHref(item)}
+                          className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 transition hover:border-amber-500/60 dark:border-slate-800 dark:bg-[#161b22]"
+                        >
+                          {item.uri && (
+                            <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg">
+                              <NftPreview uri={item.uri} alt={item.title} />
+                            </div>
                           )}
-                        </div>
-                        <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
-                          {item.subtitle}
-                        </p>
-                      </div>
-                      {item.height !== null && (
-                        <div className="shrink-0 text-right font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                          <div>Bloco #{item.height}</div>
-                          {item.timestamp !== null && (
-                            <div className="text-[10px]">{formatTimeAgo(item.timestamp)}</div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${meta.className}`}>
+                                {meta.label}
+                              </span>
+                              <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                                {item.title}
+                              </span>
+                              {item.badge && (
+                                <span className="rounded border border-slate-300 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:border-slate-700 dark:text-slate-300">
+                                  {item.badge}
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
+                              {item.subtitle}
+                            </p>
+                          </div>
+                          {item.height !== null && (
+                            <div className="shrink-0 text-right font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              <div>Bloco #{item.height}</div>
+                              {item.timestamp !== null && (
+                                <div className="text-[10px]">{formatTimeAgo(item.timestamp)}</div>
+                              )}
+                            </div>
                           )}
-                        </div>
-                      )}
-                    </a>
-                  );
-                })}
+                        </a>
+                      );
+                    })}
+                </div>
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#161b22]">
+                  <Pagination
+                    page={searchPage}
+                    pageSize={SEARCH_PAGE_SIZE}
+                    total={filteredSearchResults.length}
+                    onPageChange={(p) => {
+                      setSearchPage(p);
+                      window.scrollTo({ top: 0 });
+                    }}
+                    className="border-t-0"
+                  />
+                </div>
               </div>
             )}
           </section>
@@ -1251,7 +1399,7 @@ export function App() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h1 className="flex items-center gap-2 text-lg font-bold">
                 <Layers className="h-5 w-5 text-amber-500" />
-                NFTs ({nfts.nfts.length})
+                NFTs ({nfts.total})
               </h1>
               <div className="flex flex-wrap gap-2 text-xs">
                 <a
@@ -1261,7 +1409,10 @@ export function App() {
                   Ver Coleções
                 </a>
                 <button
-                  onClick={() => setOnlyListedNfts(false)}
+                  onClick={() => {
+                    setOnlyListedNfts(false);
+                    setNftsPage(1);
+                  }}
                   className={`cursor-pointer rounded-lg px-3 py-1.5 font-semibold ${
                     !onlyListedNfts ? 'bg-amber-500 text-slate-950' : 'border border-slate-300 dark:border-slate-700'
                   }`}
@@ -1269,7 +1420,10 @@ export function App() {
                   Todos
                 </button>
                 <button
-                  onClick={() => setOnlyListedNfts(true)}
+                  onClick={() => {
+                    setOnlyListedNfts(true);
+                    setNftsPage(1);
+                  }}
                   className={`cursor-pointer rounded-lg px-3 py-1.5 font-semibold ${
                     onlyListedNfts ? 'bg-amber-500 text-slate-950' : 'border border-slate-300 dark:border-slate-700'
                   }`}
@@ -1283,11 +1437,25 @@ export function App() {
                 Nenhum NFT encontrado.
               </p>
             ) : (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {nfts.nfts.map((n) => (
-                  <NftCard key={n.nftId} n={n} />
-                ))}
-              </div>
+              <>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {nfts.nfts.map((n) => (
+                    <NftCard key={n.nftId} n={n} />
+                  ))}
+                </div>
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#161b22]">
+                  <Pagination
+                    page={nftsPage}
+                    pageSize={NFTS_PAGE_SIZE}
+                    total={nfts.total}
+                    onPageChange={(p) => {
+                      setNftsPage(p);
+                      window.scrollTo({ top: 0 });
+                    }}
+                    className="border-t-0"
+                  />
+                </div>
+              </>
             )}
           </section>
         )}
@@ -1515,7 +1683,7 @@ export function App() {
             <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#161b22]">
               <h2 className="flex items-center gap-2 border-b border-slate-200 px-4 py-3 text-sm font-semibold dark:border-slate-800">
                 <History className="h-4 w-4 text-amber-500" />
-                Histórico de Transações ({nftDetail.history.length})
+                Histórico de Transações ({nftDetail.historyTotal})
               </h2>
               {nftDetail.history.length === 0 ? (
                 <p className="py-8 text-center text-xs text-slate-500">Nenhuma transação registrada para este NFT.</p>
@@ -1589,6 +1757,12 @@ export function App() {
                   </table>
                 </div>
               )}
+              <Pagination
+                page={nftHistoryPage}
+                pageSize={HISTORY_PAGE_SIZE}
+                total={nftDetail.historyTotal}
+                onPageChange={setNftHistoryPage}
+              />
             </section>
           </div>
         )}
@@ -1597,53 +1771,67 @@ export function App() {
           <section className="space-y-4">
             <h1 className="flex items-center gap-2 text-lg font-bold">
               <FolderOpen className="h-5 w-5 text-amber-500" />
-              Coleções ({collections.collections.length})
+              Coleções ({collections.total})
             </h1>
             {collections.collections.length === 0 ? (
               <p className="rounded-xl border border-slate-200 bg-white py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-[#161b22]">
                 Nenhuma coleção criada ainda.
               </p>
             ) : (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {collections.collections.map((c) => (
-                  <a
-                    key={c.collectionId}
-                    href={`#/collection/${c.collectionId}`}
-                    className="group rounded-xl border border-slate-200 bg-white p-4 transition hover:border-amber-500/60 dark:border-slate-800 dark:bg-[#161b22]"
-                  >
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {c.previewUris.length > 0 ? (
-                        c.previewUris.map((u, idx) => (
-                          <NftPreview key={`${c.collectionId}-${idx}`} uri={u} alt={c.name} />
-                        ))
-                      ) : (
-                        <div className="col-span-4 flex aspect-[4/1] items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-400 dark:bg-slate-800">
-                          Sem NFTs ainda
-                        </div>
+              <>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {collections.collections.map((c) => (
+                    <a
+                      key={c.collectionId}
+                      href={`#/collection/${c.collectionId}`}
+                      className="group rounded-xl border border-slate-200 bg-white p-4 transition hover:border-amber-500/60 dark:border-slate-800 dark:bg-[#161b22]"
+                    >
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {c.previewUris.length > 0 ? (
+                          c.previewUris.map((u, idx) => (
+                            <NftPreview key={`${c.collectionId}-${idx}`} uri={u} alt={c.name} />
+                          ))
+                        ) : (
+                          <div className="col-span-4 flex aspect-[4/1] items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-400 dark:bg-slate-800">
+                            Sem NFTs ainda
+                          </div>
+                        )}
+                      </div>
+                      <h2 className="mt-3 truncate text-base font-bold group-hover:text-amber-600 dark:group-hover:text-amber-400">
+                        {c.name}
+                      </h2>
+                      {c.description && (
+                        <p className="mt-0.5 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">{c.description}</p>
                       )}
-                    </div>
-                    <h2 className="mt-3 truncate text-base font-bold group-hover:text-amber-600 dark:group-hover:text-amber-400">
-                      {c.name}
-                    </h2>
-                    {c.description && (
-                      <p className="mt-0.5 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">{c.description}</p>
-                    )}
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span className="font-mono text-slate-500 dark:text-slate-400">
-                        Criador: {c.creatorHandle ?? shorten(c.creatorAddress, 6, 4)}
-                      </span>
-                      <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono font-semibold text-amber-700 dark:text-amber-400">
-                        {c.mintedCount}/{c.maxSupply === 0 ? '∞' : c.maxSupply} NFTs
-                      </span>
-                    </div>
-                    {c.floorPriceSats && (
-                      <p className="mt-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                        Menor preço: {formatPudim(c.floorPriceSats, 2)} PUDIM ({c.listedCount} à venda)
-                      </p>
-                    )}
-                  </a>
-                ))}
-              </div>
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono text-slate-500 dark:text-slate-400">
+                          Criador: {c.creatorHandle ?? shorten(c.creatorAddress, 6, 4)}
+                        </span>
+                        <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono font-semibold text-amber-700 dark:text-amber-400">
+                          {c.mintedCount}/{c.maxSupply === 0 ? '∞' : c.maxSupply} NFTs
+                        </span>
+                      </div>
+                      {c.floorPriceSats && (
+                        <p className="mt-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          Menor preço: {formatPudim(c.floorPriceSats, 2)} PUDIM ({c.listedCount} à venda)
+                        </p>
+                      )}
+                    </a>
+                  ))}
+                </div>
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#161b22]">
+                  <Pagination
+                    page={collectionsPage}
+                    pageSize={COLLECTIONS_PAGE_SIZE}
+                    total={collections.total}
+                    onPageChange={(p) => {
+                      setCollectionsPage(p);
+                      window.scrollTo({ top: 0 });
+                    }}
+                    className="border-t-0"
+                  />
+                </div>
+              </>
             )}
           </section>
         )}
@@ -1721,17 +1909,28 @@ export function App() {
             </div>
 
             <section className="space-y-3">
-              <h2 className="text-sm font-semibold">NFTs da Coleção ({collectionDetail.nfts.length})</h2>
+              <h2 className="text-sm font-semibold">NFTs da Coleção ({collectionDetail.nftsTotal})</h2>
               {collectionDetail.nfts.length === 0 ? (
                 <p className="rounded-xl border border-slate-200 bg-white py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-[#161b22]">
                   Nenhum NFT ativo nesta coleção.
                 </p>
               ) : (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  {collectionDetail.nfts.map((n) => (
-                    <NftCard key={n.nftId} n={n} />
-                  ))}
-                </div>
+                <>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    {collectionDetail.nfts.map((n) => (
+                      <NftCard key={n.nftId} n={n} />
+                    ))}
+                  </div>
+                  <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#161b22]">
+                    <Pagination
+                      page={collectionNftsPage}
+                      pageSize={NFTS_PAGE_SIZE}
+                      total={collectionDetail.nftsTotal}
+                      onPageChange={setCollectionNftsPage}
+                      className="border-t-0"
+                    />
+                  </div>
+                </>
               )}
             </section>
           </div>
@@ -1741,7 +1940,7 @@ export function App() {
           <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#161b22]">
             <h1 className="flex items-center gap-2 border-b border-slate-200 px-4 py-3 text-base font-bold dark:border-slate-800">
               <AtSign className="h-4 w-4 text-amber-500" />
-              Handles Registrados ({handles.handles.length})
+              Handles Registrados ({handles.total})
             </h1>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -1767,6 +1966,15 @@ export function App() {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              page={handlesPage}
+              pageSize={HANDLES_PAGE_SIZE}
+              total={handles.total}
+              onPageChange={(p) => {
+                setHandlesPage(p);
+                window.scrollTo({ top: 0 });
+              }}
+            />
           </section>
         )}
 
@@ -1802,6 +2010,15 @@ export function App() {
                 ))}
               </ul>
             )}
+            <Pagination
+              page={mempoolPage}
+              pageSize={MEMPOOL_PAGE_SIZE}
+              total={mempool.count}
+              onPageChange={(p) => {
+                setMempoolPage(p);
+                window.scrollTo({ top: 0 });
+              }}
+            />
           </section>
         )}
 
@@ -1826,19 +2043,27 @@ export function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {peers.peers.map((p) => (
-                      <tr key={p.addr}>
-                        <td className="px-4 py-2.5 font-mono">{p.addr}</td>
-                        <td className="px-4 py-2.5 text-slate-500">{p.subver}</td>
-                        <td className="px-4 py-2.5">{p.inbound ? 'Entrada' : 'Saída'}</td>
-                        <td className="px-4 py-2.5 text-right font-mono">{p.syncedBlocks}</td>
-                        <td className="px-4 py-2.5 text-right font-mono">{p.pingMs !== null ? `${p.pingMs} ms` : '—'}</td>
-                      </tr>
-                    ))}
+                    {peers.peers
+                      .slice((peersPage - 1) * PEERS_PAGE_SIZE, peersPage * PEERS_PAGE_SIZE)
+                      .map((p) => (
+                        <tr key={p.addr}>
+                          <td className="px-4 py-2.5 font-mono">{p.addr}</td>
+                          <td className="px-4 py-2.5 text-slate-500">{p.subver}</td>
+                          <td className="px-4 py-2.5">{p.inbound ? 'Entrada' : 'Saída'}</td>
+                          <td className="px-4 py-2.5 text-right font-mono">{p.syncedBlocks}</td>
+                          <td className="px-4 py-2.5 text-right font-mono">{p.pingMs !== null ? `${p.pingMs} ms` : '—'}</td>
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
               </div>
             )}
+            <Pagination
+              page={peersPage}
+              pageSize={PEERS_PAGE_SIZE}
+              total={peers.peers.length}
+              onPageChange={setPeersPage}
+            />
           </section>
         )}
 
