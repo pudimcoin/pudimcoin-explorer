@@ -1,0 +1,19 @@
+{
+  "name": "pudimcoin-explorer",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/shared",
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "build": "npm run build -w @pudimcoin-explorer/shared && npm run build -w @pudimcoin-explorer/api && npm run build -w @pudimcoin-explorer/web",
+    "typecheck": "npm run typecheck -w @pudimcoin-explorer/shared && npm run typecheck -w @pudimcoin-explorer/api && npm run typecheck -w @pudimcoin-explorer/web",
+    "dev:api": "npm run dev -w @pudimcoin-explorer/api",
+    "dev:web": "npm run dev -w @pudimcoin-explorer/web"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
