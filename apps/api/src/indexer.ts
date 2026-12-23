@@ -71,6 +71,7 @@ export class ExplorerIndexer {
   private syncing = false;
   private nodeHeight = 0;
   private indexedHeight = -1;
+  private lastMempoolSig = '';
 
   constructor(
     sqlitePath: string,
@@ -245,6 +246,21 @@ export class ExplorerIndexer {
 
       if (this.events && (processed > 0 || tipChanged)) {
         this.events.broadcastBlock(this.nodeHeight, Math.max(0, this.indexedHeight));
+      }
+
+      if (this.events) {
+        try {
+          const mp = await this.rpc.getMempoolInfo();
+          const count = mp.size ?? 0;
+          const bytes = mp.bytes ?? 0;
+          const sig = `${count}:${bytes}`;
+          if (sig !== this.lastMempoolSig) {
+            this.lastMempoolSig = sig;
+            this.events.broadcastMempool(count, bytes);
+          }
+        } catch {
+          // Ignore transient mempool poll errors.
+        }
       }
     } catch (err) {
       console.error('[explorer-indexer] sync error:', err instanceof Error ? err.message : err);

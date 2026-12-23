@@ -27,6 +27,14 @@ export class ExplorerEventHub {
     }
   }
 
+  broadcastMempool(count: number, bytes: number): void {
+    if (this.clients.size === 0) return;
+    const frame = `data: ${JSON.stringify({ type: 'mempool', count, bytes })}\n\n`;
+    for (const res of this.clients) {
+      if (!res.writableEnded) res.write(frame);
+    }
+  }
+
   keepAlive(): void {
     for (const res of this.clients) {
       if (!res.writableEnded) res.write(': ping\n\n');

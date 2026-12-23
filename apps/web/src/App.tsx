@@ -213,6 +213,14 @@ export function App() {
   const [charts, setCharts] = useState<ChartPoint[]>([]);
   const [latestBlocks, setLatestBlocks] = useState<BlockSummary[]>([]);
   const [blocksPage, setBlocksPage] = useState(0);
+  const routeRef = useRef<Route>(route);
+  const blocksPageRef = useRef<number>(blocksPage);
+  useEffect(() => {
+    routeRef.current = route;
+  }, [route]);
+  useEffect(() => {
+    blocksPageRef.current = blocksPage;
+  }, [blocksPage]);
   const [blockDetail, setBlockDetail] = useState<BlockDetail | null>(null);
   const [txDetail, setTxDetail] = useState<TxDetail | null>(null);
   const [addressDetail, setAddressDetail] = useState<AddressDetail | null>(null);
@@ -302,7 +310,22 @@ export function App() {
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data as string) as { type?: string };
-        if (msg.type === 'block') void loadHome();
+        const cur = routeRef.current;
+        if (msg.type === 'block') {
+          void loadHome();
+          if (cur.name === 'blocks') {
+            void explorerApi.getBlocks(25, blocksPageRef.current * 25).then((b) => setLatestBlocks(b.blocks)).catch(() => {});
+          } else if (cur.name === 'mempool') {
+            void explorerApi.getMempool().then(setMempool).catch(() => {});
+          } else if (cur.name === 'richlist') {
+            void explorerApi.getRichList().then(setRichList).catch(() => {});
+          }
+        } else if (msg.type === 'mempool') {
+          void explorerApi.getStats().then(setStats).catch(() => {});
+          if (cur.name === 'mempool') {
+            void explorerApi.getMempool().then(setMempool).catch(() => {});
+          }
+        }
       } catch {
         // Ignore malformed SSE event.
       }
@@ -1052,7 +1075,7 @@ export function App() {
                         </a>
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono font-semibold">
-                        {formatPudim(r.balanceSats, 2)} PUDIM
+                        {formatPudim(r.balanceSats, BigInt(r.balanceSats) < 100_000_000n ? 8 : 2)} PUDIM
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono text-slate-500">{r.sharePct.toFixed(2)}%</td>
                     </tr>
