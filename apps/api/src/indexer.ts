@@ -6,6 +6,7 @@ import type { ExplorerEventHub } from './events.js';
 import type { PudimRpcClient, RpcBlock, RpcBlockTxVout } from './rpc.js';
 
 const TARGET_BLOCK_SECONDS = 120;
+const INDEXER_SCHEMA_VERSION = '2';
 
 function pudimFloatToSats(value: number): bigint {
   return BigInt(Math.round(value * 100_000_000));
@@ -48,6 +49,19 @@ interface HistoryRow {
   timestamp: number;
   amount_delta_sats: string;
   asset_label: string | null;
+}
+
+export interface NftHistoryRow {
+  nft_id: string;
+  txid: string;
+  height: number;
+  timestamp: number;
+  opcode: number;
+  label: string;
+  from_address: string | null;
+  to_address: string | null;
+  price_sats: string | null;
+  uri: string | null;
 }
 
 export class ExplorerIndexer {
@@ -134,7 +148,43 @@ export class ExplorerIndexer {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS nft_history (
+        nft_id TEXT NOT NULL,
+        txid TEXT NOT NULL,
+        height INTEGER NOT NULL,
+        timestamp INTEGER NOT NULL,
+        opcode INTEGER NOT NULL,
+        label TEXT NOT NULL,
+        from_address TEXT,
+        to_address TEXT,
+        price_sats TEXT,
+        uri TEXT,
+        PRIMARY KEY (nft_id, txid)
+      );
+      CREATE INDEX IF NOT EXISTS idx_nft_history_nft_height ON nft_history(nft_id, height DESC);
+      CREATE INDEX IF NOT EXISTS idx_nft_history_height ON nft_history(height);
     `);
+
+    const schemaRow = this.db.prepare("SELECT value FROM meta WHERE key = 'indexer_schema_version'").get() as
+      | { value: string }
+      | undefined;
+    if (schemaRow?.value !== INDEXER_SCHEMA_VERSION) {
+      this.db.transaction(() => {
+        this.db.exec(`
+          DELETE FROM blocks;
+          DELETE FROM utxos;
+          DELETE FROM tx_history;
+          DELETE FROM address_stats;
+          DELETE FROM address_stats_undo;
+          DELETE FROM nft_history;
+          DELETE FROM meta;
+        `);
+        this.db
+          .prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('indexer_schema_version', ?)")
+          .run(INDEXER_SCHEMA_VERSION);
+      })();
+    }
   }
 
   start(): void {
@@ -224,6 +274,7 @@ export class ExplorerIndexer {
       this.db.prepare('UPDATE utxos SET spent_txid = NULL, spent_height = NULL WHERE spent_height = ?').run(height);
       this.db.prepare('DELETE FROM utxos WHERE height = ?').run(height);
       this.db.prepare('DELETE FROM tx_history WHERE height = ?').run(height);
+      this.db.prepare('DELETE FROM nft_history WHERE height = ?').run(height);
       this.db.prepare('DELETE FROM blocks WHERE height = ?').run(height);
     });
     tx();
@@ -244,6 +295,13 @@ export class ExplorerIndexer {
       INSERT OR REPLACE INTO tx_history(txid, address, height, timestamp, amount_delta_sats, asset_label)
       VALUES (?, ?, ?, ?, ?, ?)
     `);
+    const insertNftHistory = this.db.prepare(`
+      INSERT OR REPLACE INTO nft_history(nft_id, txid, height, timestamp, opcode, label, from_address, to_address, price_sats, uri)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const getLastNftOwner = this.db.prepare(
+      'SELECT to_address FROM nft_history WHERE nft_id = ? ORDER BY height DESC, rowid DESC LIMIT 1',
+    );
     const getAddrStat = this.db.prepare('SELECT * FROM address_stats WHERE address = ?');
     const upsertAddrStat = this.db.prepare(`
       INSERT OR REPLACE INTO address_stats(address, balance_sats, received_sats, sent_sats, tx_count)
@@ -270,14 +328,141 @@ export class ExplorerIndexer {
       for (const tx of block.tx) {
         const isCoinbase = tx.vin.length > 0 && Boolean(tx.vin[0]?.coinbase);
         let assetLabel: string | null = null;
+        let decodedAsset: ReturnType<typeof decodeAssetOpReturnHex> = null;
         for (const o of tx.vout) {
           const decoded = decodeAssetOpReturnHex(o.scriptPubKey.hex);
           if (decoded) {
+            decodedAsset = decoded;
             assetLabel = decoded.label;
             break;
           }
         }
         if (assetLabel) blockAssetTxCount += 1;
+
+        if (decodedAsset) {
+          const outAddr = (n: number): string | null => {
+            const v = tx.vout.find((o) => o.n === n) ?? tx.vout[n];
+            return v ? extractAddress(v) : null;
+          };
+          const prevOwner = (id: string): string | null => {
+            const row = getLastNftOwner.get(id) as { to_address: string | null } | undefined;
+            return row?.to_address ?? null;
+          };
+          const op = decodedAsset.opcode;
+          if (op === 0x11) {
+            insertNftHistory.run(
+              tx.txid,
+              tx.txid,
+              block.height,
+              block.time,
+              op,
+              decodedAsset.label,
+              null,
+              outAddr(1),
+              null,
+              decodedAsset.uri ?? null,
+            );
+          } else if (op === 0x12 && decodedAsset.nftId) {
+            insertNftHistory.run(
+              decodedAsset.nftId,
+              tx.txid,
+              block.height,
+              block.time,
+              op,
+              decodedAsset.label,
+              prevOwner(decodedAsset.nftId),
+              outAddr(1),
+              null,
+              null,
+            );
+          } else if (op === 0x13 && decodedAsset.nftId) {
+            insertNftHistory.run(
+              decodedAsset.nftId,
+              tx.txid,
+              block.height,
+              block.time,
+              op,
+              decodedAsset.label,
+              prevOwner(decodedAsset.nftId),
+              null,
+              null,
+              null,
+            );
+          } else if (op === 0x14 && decodedAsset.nftId) {
+            const owner = outAddr(1);
+            insertNftHistory.run(
+              decodedAsset.nftId,
+              tx.txid,
+              block.height,
+              block.time,
+              op,
+              decodedAsset.label,
+              owner,
+              owner,
+              null,
+              decodedAsset.uri ?? null,
+            );
+          } else if (op === 0x20 && decodedAsset.nftId) {
+            const seller = outAddr(1);
+            insertNftHistory.run(
+              decodedAsset.nftId,
+              tx.txid,
+              block.height,
+              block.time,
+              op,
+              decodedAsset.label,
+              seller,
+              seller,
+              decodedAsset.priceSats ?? null,
+              null,
+            );
+          } else if (op === 0x21 && decodedAsset.nftId) {
+            const seller = outAddr(1);
+            insertNftHistory.run(
+              decodedAsset.nftId,
+              tx.txid,
+              block.height,
+              block.time,
+              op,
+              decodedAsset.label,
+              seller,
+              seller,
+              null,
+              null,
+            );
+          } else if (op === 0x23 && decodedAsset.nftId) {
+            const paymentOut = tx.vout.find((o) => o.n === 2) ?? tx.vout[2];
+            const seller = paymentOut ? extractAddress(paymentOut) : prevOwner(decodedAsset.nftId);
+            const paidSats = paymentOut ? pudimFloatToSats(paymentOut.value).toString() : null;
+            insertNftHistory.run(
+              decodedAsset.nftId,
+              tx.txid,
+              block.height,
+              block.time,
+              op,
+              decodedAsset.label,
+              seller,
+              outAddr(1),
+              paidSats,
+              null,
+            );
+          } else if (op === 0x22 && decodedAsset.nftIds) {
+            decodedAsset.nftIds.forEach((id, i) => {
+              insertNftHistory.run(
+                id,
+                tx.txid,
+                block.height,
+                block.time,
+                op,
+                decodedAsset.label,
+                prevOwner(id),
+                outAddr(1 + i),
+                null,
+                null,
+              );
+            });
+          }
+        }
 
         const deltas = new Map<string, bigint>();
         const recvByAddr = new Map<string, bigint>();
@@ -431,6 +616,12 @@ export class ExplorerIndexer {
       .all(address, limit) as HistoryRow[];
   }
 
+  getNftHistory(nftId: string, limit = 100): NftHistoryRow[] {
+    return this.db
+      .prepare('SELECT * FROM nft_history WHERE nft_id = ? ORDER BY height DESC, rowid DESC LIMIT ?')
+      .all(nftId.toLowerCase(), limit) as NftHistoryRow[];
+  }
+
   getTxBlockInfo(txid: string): { height: number; hash: string } | null {
     const row = this.db
       .prepare('SELECT b.height, b.hash FROM tx_history h JOIN blocks b ON b.height = h.height WHERE h.txid = ? LIMIT 1')
@@ -448,5 +639,76 @@ export class ExplorerIndexer {
       | { address: string | null; value_sats: string }
       | undefined;
     return row ?? null;
+  }
+
+  searchBlocks(query: string, limit = 15): BlockRow[] {
+    const clean = query.replace(/^#/, '').trim().toLowerCase();
+    if (!clean) return [];
+    if (/^\d+$/.test(clean)) {
+      return this.db
+        .prepare(
+          'SELECT * FROM blocks WHERE CAST(height AS TEXT) LIKE ? ORDER BY CASE WHEN CAST(height AS TEXT) = ? THEN 0 ELSE 1 END, height DESC LIMIT ?',
+        )
+        .all(`${clean}%`, clean, limit) as BlockRow[];
+    }
+    if (/^[0-9a-f]{4,64}$/.test(clean)) {
+      return this.db
+        .prepare('SELECT * FROM blocks WHERE hash LIKE ? ORDER BY height DESC LIMIT ?')
+        .all(`${clean}%`, limit) as BlockRow[];
+    }
+    return [];
+  }
+
+  searchTxs(
+    query: string,
+    limit = 15,
+  ): Array<{ txid: string; height: number; timestamp: number; asset_label: string | null }> {
+    const clean = query.trim().toLowerCase();
+    if (!clean) return [];
+    if (/^[0-9a-f]{4,64}$/.test(clean)) {
+      return this.db
+        .prepare(
+          'SELECT txid, MAX(height) as height, MAX(timestamp) as timestamp, MAX(asset_label) as asset_label FROM tx_history WHERE txid LIKE ? GROUP BY txid ORDER BY height DESC LIMIT ?',
+        )
+        .all(`${clean}%`, limit) as Array<{
+        txid: string;
+        height: number;
+        timestamp: number;
+        asset_label: string | null;
+      }>;
+    }
+    if (clean.length >= 3) {
+      return this.db
+        .prepare(
+          'SELECT txid, MAX(height) as height, MAX(timestamp) as timestamp, MAX(asset_label) as asset_label FROM tx_history WHERE asset_label IS NOT NULL AND LOWER(asset_label) LIKE ? GROUP BY txid ORDER BY height DESC LIMIT ?',
+        )
+        .all(`%${clean}%`, limit) as Array<{
+        txid: string;
+        height: number;
+        timestamp: number;
+        asset_label: string | null;
+      }>;
+    }
+    return [];
+  }
+
+  searchAddresses(query: string, limit = 15): AddressStatRow[] {
+    const clean = query.trim();
+    if (clean.length < 4 || /\s/.test(clean)) return [];
+    return this.db
+      .prepare(
+        'SELECT * FROM address_stats WHERE LOWER(address) LIKE ? ORDER BY CAST(balance_sats AS INTEGER) DESC LIMIT ?',
+      )
+      .all(`%${clean.toLowerCase()}%`, limit) as AddressStatRow[];
+  }
+
+  getAssetTxs(
+    limit = 300,
+  ): Array<{ txid: string; height: number; timestamp: number; asset_label: string }> {
+    return this.db
+      .prepare(
+        'SELECT txid, MAX(height) as height, MAX(timestamp) as timestamp, MAX(asset_label) as asset_label FROM tx_history WHERE asset_label IS NOT NULL GROUP BY txid ORDER BY height DESC LIMIT ?',
+      )
+      .all(limit) as Array<{ txid: string; height: number; timestamp: number; asset_label: string }>;
   }
 }

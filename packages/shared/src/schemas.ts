@@ -68,6 +68,7 @@ export const TxAssetInfoSchema = z.object({
   label: z.string(),
   handle: z.string().nullable(),
   bio: z.string().nullable(),
+  collectionId: z.string().nullable().optional(),
   collectionName: z.string().nullable(),
   priceSats: z.string().regex(/^\d+$/).nullable(),
   restricted: z.boolean(),
@@ -142,6 +143,7 @@ export const AddressHistoryItemSchema = z.object({
 export const NftPublicSchema = z.object({
   nftId: HexHashSchema,
   collectionId: z.string(),
+  collectionName: z.string().nullable().optional(),
   name: z.string(),
   description: z.string(),
   uri: z.string(),
@@ -155,6 +157,71 @@ export const NftPublicSchema = z.object({
   restricted: z.boolean(),
   mintedHeight: z.number().int().nonnegative(),
   updatedHeight: z.number().int().nonnegative(),
+});
+
+export const CollectionPublicSchema = z.object({
+  collectionId: HexHashSchema,
+  name: z.string(),
+  description: z.string(),
+  creatorAddress: z.string(),
+  creatorHandle: z.string().nullable(),
+  maxSupply: z.number().int().nonnegative(),
+  mintedCount: z.number().int().nonnegative(),
+  txid: HexHashSchema,
+  createdHeight: z.number().int().nonnegative(),
+  active: z.boolean(),
+  listedCount: z.number().int().nonnegative(),
+  floorPriceSats: z.string().regex(/^\d+$/).nullable(),
+  previewUris: z.array(z.string()),
+});
+
+export const CollectionsResponseSchema = z.object({
+  collections: z.array(CollectionPublicSchema),
+});
+
+export const NftHistoryItemSchema = z.object({
+  txid: HexHashSchema,
+  height: z.number().int().nonnegative(),
+  timestamp: z.number().int().nonnegative(),
+  confirmations: z.number().int().nonnegative(),
+  opcode: z.number().int().nonnegative(),
+  label: z.string(),
+  fromAddress: z.string().nullable(),
+  fromHandle: z.string().nullable(),
+  toAddress: z.string().nullable(),
+  toHandle: z.string().nullable(),
+  priceSats: z.string().regex(/^\d+$/).nullable(),
+  uri: z.string().nullable(),
+});
+
+export const NftDetailSchema = NftPublicSchema.extend({
+  active: z.boolean(),
+  txid: z.string(),
+  vout: z.number().int().nonnegative(),
+  sellerAddress: z.string().nullable(),
+  sellerHandle: z.string().nullable(),
+  listedHeight: z.number().int().nonnegative().nullable(),
+  allowedBuyers: z.array(
+    z.object({
+      address: z.string(),
+      handle: z.string().nullable(),
+    }),
+  ),
+  collection: z
+    .object({
+      collectionId: HexHashSchema,
+      name: z.string(),
+      description: z.string(),
+      maxSupply: z.number().int().nonnegative(),
+      mintedCount: z.number().int().nonnegative(),
+    })
+    .nullable(),
+  history: z.array(NftHistoryItemSchema),
+});
+
+export const CollectionDetailSchema = z.object({
+  collection: CollectionPublicSchema,
+  nfts: z.array(NftPublicSchema),
 });
 
 export const AddressDetailSchema = z.object({
@@ -226,9 +293,32 @@ export const PeersResponseSchema = z.object({
   peers: z.array(PeerItemSchema),
 });
 
+export const SearchResultKindSchema = z.enum(['block', 'tx', 'address', 'handle', 'nft', 'collection']);
+
+export const SearchResultItemSchema = z.object({
+  kind: SearchResultKindSchema,
+  id: z.string(),
+  title: z.string(),
+  subtitle: z.string(),
+  badge: z.string().nullable(),
+  uri: z.string().nullable(),
+  score: z.number(),
+  height: z.number().int().nonnegative().nullable(),
+  timestamp: z.number().int().nonnegative().nullable(),
+});
+
 export const SearchResponseSchema = z.object({
-  type: z.enum(['block', 'tx', 'address', 'nft', 'not_found']),
-  target: z.string().nullable(),
+  query: z.string(),
+  results: z.array(SearchResultItemSchema),
+  counts: z.object({
+    all: z.number().int().nonnegative(),
+    block: z.number().int().nonnegative(),
+    tx: z.number().int().nonnegative(),
+    address: z.number().int().nonnegative(),
+    handle: z.number().int().nonnegative(),
+    nft: z.number().int().nonnegative(),
+    collection: z.number().int().nonnegative(),
+  }),
 });
 
 export type StatsResponse = z.infer<typeof StatsResponseSchema>;
@@ -240,9 +330,16 @@ export type BlockDetail = z.infer<typeof BlockDetailSchema>;
 export type TxDetail = z.infer<typeof TxDetailSchema>;
 export type AddressDetail = z.infer<typeof AddressDetailSchema>;
 export type NftPublic = z.infer<typeof NftPublicSchema>;
+export type CollectionPublic = z.infer<typeof CollectionPublicSchema>;
+export type CollectionsResponse = z.infer<typeof CollectionsResponseSchema>;
+export type NftHistoryItem = z.infer<typeof NftHistoryItemSchema>;
+export type NftDetail = z.infer<typeof NftDetailSchema>;
+export type CollectionDetail = z.infer<typeof CollectionDetailSchema>;
 export type RichListResponse = z.infer<typeof RichListResponseSchema>;
 export type HandlesResponse = z.infer<typeof HandlesResponseSchema>;
 export type NftsResponse = z.infer<typeof NftsResponseSchema>;
 export type MempoolResponse = z.infer<typeof MempoolResponseSchema>;
 export type PeersResponse = z.infer<typeof PeersResponseSchema>;
+export type SearchResultKind = z.infer<typeof SearchResultKindSchema>;
+export type SearchResultItem = z.infer<typeof SearchResultItemSchema>;
 export type SearchResponse = z.infer<typeof SearchResponseSchema>;

@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Activity,
   AtSign,
   Blocks,
   Check,
   Copy,
+  ExternalLink,
+  FolderOpen,
+  History,
   Image as ImageIcon,
   Layers,
   Moon,
@@ -18,11 +21,18 @@ import type {
   BlockDetail,
   BlockSummary,
   ChartPoint,
+  CollectionDetail,
+  CollectionsResponse,
   HandlesResponse,
   MempoolResponse,
+  NftDetail,
+  NftPublic,
   NftsResponse,
   PeersResponse,
   RichListResponse,
+  SearchResponse,
+  SearchResultItem,
+  SearchResultKind,
   StatsResponse,
   TxDetail,
 } from '@pudimcoin-explorer/shared';
@@ -46,7 +56,11 @@ type Route =
   | { name: 'tx'; txid: string }
   | { name: 'address'; query: string }
   | { name: 'richlist' }
+  | { name: 'search'; query: string }
   | { name: 'nfts' }
+  | { name: 'nft'; id: string }
+  | { name: 'collections' }
+  | { name: 'collection'; id: string }
   | { name: 'handles' }
   | { name: 'mempool' }
   | { name: 'peers' };
@@ -62,7 +76,11 @@ function parseHash(): Route {
   if (head === 'tx' && arg) return { name: 'tx', txid: arg };
   if (head === 'address' && arg) return { name: 'address', query: arg };
   if (head === 'richlist') return { name: 'richlist' };
+  if (head === 'search' && arg) return { name: 'search', query: arg };
   if (head === 'nfts') return { name: 'nfts' };
+  if (head === 'nft' && arg) return { name: 'nft', id: arg };
+  if (head === 'collections') return { name: 'collections' };
+  if (head === 'collection' && arg) return { name: 'collection', id: arg };
   if (head === 'handles') return { name: 'handles' };
   if (head === 'mempool') return { name: 'mempool' };
   if (head === 'peers') return { name: 'peers' };
@@ -90,6 +108,82 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
+function searchItemHref(item: SearchResultItem): string {
+  if (item.kind === 'block') return `#/block/${encodeURIComponent(item.id)}`;
+  if (item.kind === 'tx') return `#/tx/${encodeURIComponent(item.id)}`;
+  if (item.kind === 'address' || item.kind === 'handle') return `#/address/${encodeURIComponent(item.id)}`;
+  if (item.kind === 'nft') return `#/nft/${encodeURIComponent(item.id)}`;
+  return `#/collection/${encodeURIComponent(item.id)}`;
+}
+
+const SEARCH_KIND_META: Record<SearchResultKind, { label: string; className: string }> = {
+  nft: { label: 'NFT', className: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' },
+  collection: { label: 'Coleção', className: 'bg-purple-500/15 text-purple-700 dark:text-purple-300' },
+  handle: { label: 'Handle', className: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' },
+  address: { label: 'Endereço', className: 'bg-sky-500/15 text-sky-700 dark:text-sky-300' },
+  block: { label: 'Bloco', className: 'bg-slate-500/15 text-slate-700 dark:text-slate-300' },
+  tx: { label: 'Transação', className: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300' },
+};
+
+function safeExternalUri(uri: string): string | null {
+  const trimmed = uri.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('ipfs://')) {
+    const cid = trimmed.slice('ipfs://'.length).replace(/^ipfs\//, '').trim();
+    return cid ? `https://ipfs.filebase.io/ipfs/${cid}` : null;
+  }
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function NftCard({ n }: { n: NftPublic }) {
+  return (
+    <div className="group rounded-xl border border-slate-200 bg-white p-2.5 transition hover:border-amber-500/60 dark:border-slate-800 dark:bg-[#161b22]">
+      <a href={`#/nft/${n.nftId}`} className="block">
+        <NftPreview uri={n.uri} alt={n.name} />
+        <p className="mt-2 truncate text-sm font-semibold group-hover:text-amber-600 dark:group-hover:text-amber-400">
+          {n.name}
+        </p>
+      </a>
+      {n.collectionId && n.collectionName && (
+        <a
+          href={`#/collection/${n.collectionId}`}
+          className="block truncate text-[11px] text-amber-600/90 hover:underline dark:text-amber-400/90"
+        >
+          {n.collectionName}
+        </a>
+      )}
+      <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+        Dono:{' '}
+        <a
+          href={`#/address/${encodeURIComponent(n.ownerHandle ?? n.ownerAddress)}`}
+          className="text-sky-600 hover:underline dark:text-sky-400"
+        >
+          {n.ownerHandle ?? shorten(n.ownerAddress, 6, 4)}
+        </a>
+      </p>
+      <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
+        {n.listed && n.listPriceSats ? (
+          <span className="font-bold text-amber-600 dark:text-amber-400">
+            {formatPudim(n.listPriceSats, 2)} PUDIM
+          </span>
+        ) : (
+          <span className="font-mono text-slate-400">{shorten(n.nftId, 6, 4)}</span>
+        )}
+        {n.restricted && (
+          <span className="rounded bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-purple-600 dark:text-purple-300">
+            Restrito
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function StatCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-center dark:border-slate-800 dark:bg-[#161b22]">
@@ -106,7 +200,14 @@ export function App() {
   const [route, setRoute] = useState<Route>(() => parseHash());
   const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'));
   const [searchInput, setSearchInput] = useState('');
-  const [searchErr, setSearchErr] = useState<string | null>(null);
+  const [searchPreview, setSearchPreview] = useState<SearchResponse | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchResponse, setSearchResponse] = useState<SearchResponse | null>(null);
+  const [searchFilter, setSearchFilter] = useState<'all' | SearchResultKind>('all');
+  const [searchMinHeight, setSearchMinHeight] = useState('');
+  const [searchMaxHeight, setSearchMaxHeight] = useState('');
+  const [searchSort, setSearchSort] = useState<'relevance' | 'height_desc' | 'height_asc'>('relevance');
+  const searchBoxRef = useRef<HTMLFormElement | null>(null);
 
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [charts, setCharts] = useState<ChartPoint[]>([]);
@@ -118,6 +219,9 @@ export function App() {
   const [richList, setRichList] = useState<RichListResponse | null>(null);
   const [handles, setHandles] = useState<HandlesResponse | null>(null);
   const [nfts, setNfts] = useState<NftsResponse | null>(null);
+  const [nftDetail, setNftDetail] = useState<NftDetail | null>(null);
+  const [collections, setCollections] = useState<CollectionsResponse | null>(null);
+  const [collectionDetail, setCollectionDetail] = useState<CollectionDetail | null>(null);
   const [onlyListedNfts, setOnlyListedNfts] = useState(false);
   const [mempool, setMempool] = useState<MempoolResponse | null>(null);
   const [peers, setPeers] = useState<PeersResponse | null>(null);
@@ -127,12 +231,45 @@ export function App() {
   useEffect(() => {
     const onHash = () => {
       setRoute(parseHash());
-      setSearchErr(null);
+      setSearchOpen(false);
       window.scrollTo({ top: 0 });
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
+
+  useEffect(() => {
+    const onClickOutside = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onClickOutside);
+    return () => document.removeEventListener('mousedown', onClickOutside);
+  }, []);
+
+  useEffect(() => {
+    const q = searchInput.trim();
+    if (q.length < 2) {
+      setSearchPreview(null);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      void explorerApi
+        .search(q)
+        .then((res) => {
+          if (active) setSearchPreview(res);
+        })
+        .catch(() => {
+          if (active) setSearchPreview(null);
+        });
+    }, 220);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [searchInput]);
 
   const toggleTheme = () => {
     setDark((prev) => {
@@ -196,12 +333,29 @@ export function App() {
         } else if (route.name === 'richlist') {
           const r = await explorerApi.getRichList();
           if (active) setRichList(r);
+        } else if (route.name === 'search') {
+          setSearchInput(route.query);
+          setSearchFilter('all');
+          setSearchMinHeight('');
+          setSearchMaxHeight('');
+          setSearchSort('relevance');
+          const res = await explorerApi.search(route.query);
+          if (active) setSearchResponse(res);
         } else if (route.name === 'handles') {
           const h = await explorerApi.getHandles();
           if (active) setHandles(h);
         } else if (route.name === 'nfts') {
           const n = await explorerApi.getNfts(onlyListedNfts);
           if (active) setNfts(n);
+        } else if (route.name === 'nft') {
+          const n = await explorerApi.getNft(route.id);
+          if (active) setNftDetail(n);
+        } else if (route.name === 'collections') {
+          const c = await explorerApi.getCollections();
+          if (active) setCollections(c);
+        } else if (route.name === 'collection') {
+          const c = await explorerApi.getCollection(route.id);
+          if (active) setCollectionDetail(c);
         } else if (route.name === 'mempool') {
           const m = await explorerApi.getMempool();
           if (active) setMempool(m);
@@ -221,21 +375,40 @@ export function App() {
     };
   }, [route, blocksPage, onlyListedNfts, loadHome]);
 
-  async function handleSearch(e: FormEvent) {
+  function handleSearch(e: FormEvent) {
     e.preventDefault();
     const q = searchInput.trim();
     if (!q) return;
-    setSearchErr(null);
-    try {
-      const res = await explorerApi.search(q);
-      if (res.type === 'block' && res.target) go(`/block/${encodeURIComponent(res.target)}`);
-      else if (res.type === 'tx' && res.target) go(`/tx/${encodeURIComponent(res.target)}`);
-      else if (res.type === 'address' && res.target) go(`/address/${encodeURIComponent(res.target)}`);
-      else setSearchErr('Nenhum bloco, transação, endereço ou @handle encontrado.');
-    } catch {
-      setSearchErr('Erro ao consultar a busca.');
-    }
+    setSearchOpen(false);
+    go(`/search/${encodeURIComponent(q)}`);
   }
+
+  const filteredSearchResults = useMemo(() => {
+    const base = searchResponse?.results ?? [];
+    const minH = searchMinHeight.trim() !== '' ? Number.parseInt(searchMinHeight, 10) : null;
+    const maxH = searchMaxHeight.trim() !== '' ? Number.parseInt(searchMaxHeight, 10) : null;
+    const filtered = base.filter((item) => {
+      if (searchFilter !== 'all' && item.kind !== searchFilter) return false;
+      if (minH !== null && Number.isFinite(minH)) {
+        if (item.height === null || item.height < minH) return false;
+      }
+      if (maxH !== null && Number.isFinite(maxH)) {
+        if (item.height === null || item.height > maxH) return false;
+      }
+      return true;
+    });
+    if (searchSort === 'height_desc') {
+      return [...filtered].sort((a, b) => (b.height ?? -1) - (a.height ?? -1) || b.score - a.score);
+    }
+    if (searchSort === 'height_asc') {
+      return [...filtered].sort((a, b) => {
+        const ah = a.height ?? Number.MAX_SAFE_INTEGER;
+        const bh = b.height ?? Number.MAX_SAFE_INTEGER;
+        return ah - bh || b.score - a.score;
+      });
+    }
+    return filtered;
+  }, [searchResponse, searchFilter, searchMinHeight, searchMaxHeight, searchSort]);
 
   const supplyPct =
     stats && BigInt(stats.maxSupplySats) > 0n
@@ -246,7 +419,12 @@ export function App() {
     { path: '/', label: 'Início', active: route.name === 'home' },
     { path: '/blocks', label: 'Blocos', active: route.name === 'blocks' || route.name === 'block' },
     { path: '/richlist', label: 'Rich List', active: route.name === 'richlist' },
-    { path: '/nfts', label: 'NFTs', active: route.name === 'nfts' },
+    { path: '/nfts', label: 'NFTs', active: route.name === 'nfts' || route.name === 'nft' },
+    {
+      path: '/collections',
+      label: 'Coleções',
+      active: route.name === 'collections' || route.name === 'collection',
+    },
     { path: '/handles', label: 'Handles', active: route.name === 'handles' },
     { path: '/mempool', label: 'Mempool', active: route.name === 'mempool' },
     { path: '/peers', label: 'Peers', active: route.name === 'peers' },
@@ -257,9 +435,7 @@ export function App() {
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-[#161b22]/95">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3 px-4 py-3">
           <a href="#/" className="flex items-center gap-2 font-bold tracking-tight text-slate-900 dark:text-white">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500 text-sm font-black text-slate-950">
-              P
-            </span>
+            <img src="/pudim-icon.png" alt="Pudimcoin" className="h-7 w-7 rounded-full object-contain" />
             <span>Pudimcoin Explorer</span>
           </a>
 
@@ -279,15 +455,64 @@ export function App() {
             ))}
           </nav>
 
-          <form onSubmit={(e) => void handleSearch(e)} className="flex w-full gap-1.5 sm:w-auto">
+          <form ref={searchBoxRef} onSubmit={handleSearch} className="relative flex w-full gap-1.5 sm:w-auto">
             <div className="relative flex-1 sm:w-72">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="altura, hash, txid, endereço, @handle"
+                onFocus={() => setSearchOpen(true)}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  setSearchOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setSearchOpen(false);
+                }}
+                placeholder="NFT, descrição, coleção, @handle, bloco..."
                 className="w-full rounded-lg border border-slate-300 bg-slate-50 py-1.5 pr-3 pl-8 text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-[#0d1117] dark:text-slate-100"
               />
+              {searchOpen && searchInput.trim().length >= 2 && searchPreview && (
+                <div className="absolute top-full right-0 left-0 z-30 mt-1.5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-[#161b22]">
+                  {searchPreview.results.length === 0 ? (
+                    <p className="px-3 py-3 text-xs text-slate-500">Nenhum resultado próximo.</p>
+                  ) : (
+                    <>
+                      <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {searchPreview.results.slice(0, 6).map((item) => {
+                          const meta = SEARCH_KIND_META[item.kind];
+                          return (
+                            <li key={`${item.kind}-${item.id}`}>
+                              <a
+                                href={searchItemHref(item)}
+                                onClick={() => setSearchOpen(false)}
+                                className="flex items-center gap-2.5 px-3 py-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/70"
+                              >
+                                <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${meta.className}`}>
+                                  {meta.label}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate font-semibold text-slate-900 dark:text-slate-100">{item.title}</p>
+                                  <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">{item.subtitle}</p>
+                                </div>
+                                {item.height !== null && (
+                                  <span className="shrink-0 font-mono text-[10px] text-slate-400">#{item.height}</span>
+                                )}
+                              </a>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <a
+                        href={`#/search/${encodeURIComponent(searchInput.trim())}`}
+                        onClick={() => setSearchOpen(false)}
+                        className="block border-t border-slate-200 bg-slate-50 px-3 py-2 text-center text-[11px] font-semibold text-amber-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-[#0d1117] dark:text-amber-400 dark:hover:bg-slate-800"
+                      >
+                        Ver todos os {searchPreview.counts.all} resultado(s) com filtros »
+                      </a>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
             <button
               type="submit"
@@ -305,11 +530,6 @@ export function App() {
             </button>
           </form>
         </div>
-        {searchErr && (
-          <div className="border-t border-red-200 bg-red-50 px-4 py-1.5 text-center text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
-            {searchErr}
-          </div>
-        )}
       </header>
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
@@ -579,7 +799,30 @@ export function App() {
                     </p>
                   )}
                   {txDetail.asset.collectionName && (
-                    <p>Coleção: <strong>{txDetail.asset.collectionName}</strong></p>
+                    <p>
+                      Coleção:{' '}
+                      {txDetail.asset.collectionId ? (
+                        <a
+                          href={`#/collection/${txDetail.asset.collectionId}`}
+                          className="font-semibold text-amber-700 underline dark:text-amber-300"
+                        >
+                          {txDetail.asset.collectionName}
+                        </a>
+                      ) : (
+                        <strong>{txDetail.asset.collectionName}</strong>
+                      )}
+                    </p>
+                  )}
+                  {!txDetail.asset.collectionName && txDetail.asset.collectionId && (
+                    <p>
+                      Coleção:{' '}
+                      <a
+                        href={`#/collection/${txDetail.asset.collectionId}`}
+                        className="font-mono font-semibold text-amber-700 underline dark:text-amber-300"
+                      >
+                        {shorten(txDetail.asset.collectionId, 12, 10)}
+                      </a>
+                    </p>
                   )}
                   {txDetail.asset.bio !== null && (
                     <p>Bio: <strong>{txDetail.asset.bio || '(removida)'}</strong></p>
@@ -595,8 +838,15 @@ export function App() {
                     <div className="mt-2 grid gap-2 sm:grid-cols-2">
                       {txDetail.asset.nfts.map((n) => (
                         <div key={n.nftId} className="rounded-lg border border-amber-500/30 bg-white/80 p-2 dark:bg-[#0d1117]/80">
-                          <p className="font-semibold">{n.name}</p>
-                          <p className="font-mono text-[11px] text-slate-500">ID: {shorten(n.nftId, 10, 8)}</p>
+                          <a href={`#/nft/${n.nftId}`} className="font-semibold text-amber-700 hover:underline dark:text-amber-300">
+                            {n.name}
+                          </a>
+                          <p className="font-mono text-[11px] text-slate-500">
+                            ID:{' '}
+                            <a href={`#/nft/${n.nftId}`} className="hover:underline">
+                              {shorten(n.nftId, 10, 8)}
+                            </a>
+                          </p>
                           {n.toAddress && (
                             <p className="font-mono text-[11px]">
                               Destino:{' '}
@@ -729,13 +979,7 @@ export function App() {
                 </h2>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   {addressDetail.nfts.map((n) => (
-                    <div key={n.nftId} className="rounded-xl border border-slate-200 p-2 dark:border-slate-800">
-                      <NftPreview uri={n.uri} alt={n.name} />
-                      <p className="mt-2 truncate text-xs font-semibold">{n.name}</p>
-                      <p className="truncate text-[11px] text-amber-600 dark:text-amber-400">
-                        {n.listed && n.listPriceSats ? `${formatPudim(n.listPriceSats, 2)} PUDIM` : shorten(n.nftId, 8, 6)}
-                      </p>
-                    </div>
+                    <NftCard key={n.nftId} n={n} />
                   ))}
                 </div>
               </section>
@@ -819,14 +1063,180 @@ export function App() {
           </section>
         )}
 
+        {route.name === 'search' && (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h1 className="flex items-center gap-2 text-xl font-bold">
+                  <Search className="h-5 w-5 text-amber-500" />
+                  Resultados para “{route.query}”
+                </h1>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  {searchResponse
+                    ? `${filteredSearchResults.length} de ${searchResponse.counts.all} resultado(s) exibidos`
+                    : 'Buscando na blockchain...'}
+                </p>
+              </div>
+              <form onSubmit={handleSearch} className="flex w-full gap-2 sm:w-auto">
+                <input
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="Refinar busca..."
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs outline-none focus:border-amber-500 sm:w-64 dark:border-slate-700 dark:bg-[#161b22]"
+                />
+                <button
+                  type="submit"
+                  className="cursor-pointer rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                >
+                  Buscar
+                </button>
+              </form>
+            </div>
+
+            {searchResponse && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#161b22]">
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  {(
+                    [
+                      ['all', 'Todos'],
+                      ['nft', 'NFTs'],
+                      ['collection', 'Coleções'],
+                      ['handle', 'Handles'],
+                      ['address', 'Endereços'],
+                      ['block', 'Blocos'],
+                      ['tx', 'Transações'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      onClick={() => setSearchFilter(key)}
+                      className={`cursor-pointer rounded-lg px-2.5 py-1 font-semibold transition ${
+                        searchFilter === key
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'border border-slate-300 text-slate-600 hover:border-amber-500 dark:border-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {label} ({searchResponse.counts[key]})
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
+                  <span className="text-[11px] font-semibold uppercase text-slate-500">Filtros:</span>
+                  <input
+                    type="number"
+                    min="0"
+                    value={searchMinHeight}
+                    onChange={(e) => setSearchMinHeight(e.target.value)}
+                    placeholder="Altura mín."
+                    className="w-28 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-mono text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-[#0d1117]"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    value={searchMaxHeight}
+                    onChange={(e) => setSearchMaxHeight(e.target.value)}
+                    placeholder="Altura máx."
+                    className="w-28 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-mono text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-[#0d1117]"
+                  />
+                  <select
+                    value={searchSort}
+                    onChange={(e) => setSearchSort(e.target.value as 'relevance' | 'height_desc' | 'height_asc')}
+                    className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-[#0d1117]"
+                  >
+                    <option value="relevance">Mais relevante</option>
+                    <option value="height_desc">Bloco mais recente</option>
+                    <option value="height_asc">Bloco mais antigo</option>
+                  </select>
+                  {(searchFilter !== 'all' || searchMinHeight || searchMaxHeight || searchSort !== 'relevance') && (
+                    <button
+                      onClick={() => {
+                        setSearchFilter('all');
+                        setSearchMinHeight('');
+                        setSearchMaxHeight('');
+                        setSearchSort('relevance');
+                      }}
+                      className="cursor-pointer rounded-lg px-2 py-1 text-[11px] font-medium text-amber-600 hover:underline dark:text-amber-400"
+                    >
+                      Limpar filtros
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {searchResponse && filteredSearchResults.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-white px-4 py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-[#161b22]">
+                <p className="font-semibold text-slate-700 dark:text-slate-300">
+                  Nenhum resultado corresponde aos filtros atuais.
+                </p>
+                <p className="mt-1">
+                  Tente buscar por nome parcial de NFT, descrição, coleção, @handle, altura do bloco, txid ou endereço.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredSearchResults.map((item) => {
+                  const meta = SEARCH_KIND_META[item.kind];
+                  return (
+                    <a
+                      key={`${item.kind}-${item.id}`}
+                      href={searchItemHref(item)}
+                      className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 transition hover:border-amber-500/60 dark:border-slate-800 dark:bg-[#161b22]"
+                    >
+                      {item.uri && (
+                        <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg">
+                          <NftPreview uri={item.uri} alt={item.title} />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${meta.className}`}>
+                            {meta.label}
+                          </span>
+                          <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                            {item.title}
+                          </span>
+                          {item.badge && (
+                            <span className="rounded border border-slate-300 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:border-slate-700 dark:text-slate-300">
+                              {item.badge}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
+                          {item.subtitle}
+                        </p>
+                      </div>
+                      {item.height !== null && (
+                        <div className="shrink-0 text-right font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          <div>Bloco #{item.height}</div>
+                          {item.timestamp !== null && (
+                            <div className="text-[10px]">{formatTimeAgo(item.timestamp)}</div>
+                          )}
+                        </div>
+                      )}
+                    </a>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
         {route.name === 'nfts' && nfts && (
           <section className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h1 className="flex items-center gap-2 text-lg font-bold">
                 <Layers className="h-5 w-5 text-amber-500" />
                 NFTs ({nfts.nfts.length})
               </h1>
-              <div className="flex gap-2 text-xs">
+              <div className="flex flex-wrap gap-2 text-xs">
+                <a
+                  href="#/collections"
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold hover:border-amber-500 dark:border-slate-700"
+                >
+                  Ver Coleções
+                </a>
                 <button
                   onClick={() => setOnlyListedNfts(false)}
                   className={`cursor-pointer rounded-lg px-3 py-1.5 font-semibold ${
@@ -845,32 +1255,463 @@ export function App() {
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {nfts.nfts.map((n) => (
-                <div
-                  key={n.nftId}
-                  className="rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-[#161b22]"
-                >
-                  <NftPreview uri={n.uri} alt={n.name} />
-                  <p className="mt-2 truncate text-sm font-semibold">{n.name}</p>
-                  <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                    Dono:{' '}
-                    <a
-                      href={`#/address/${encodeURIComponent(n.ownerHandle ?? n.ownerAddress)}`}
-                      className="text-sky-600 hover:underline dark:text-sky-400"
-                    >
-                      {n.ownerHandle ?? shorten(n.ownerAddress, 6, 4)}
-                    </a>
+            {nfts.nfts.length === 0 ? (
+              <p className="rounded-xl border border-slate-200 bg-white py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-[#161b22]">
+                Nenhum NFT encontrado.
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {nfts.nfts.map((n) => (
+                  <NftCard key={n.nftId} n={n} />
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {route.name === 'nft' && nftDetail && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <a href="#/nfts" className="hover:text-amber-500">NFTs</a>
+              <span>/</span>
+              {nftDetail.collection && (
+                <>
+                  <a href={`#/collection/${nftDetail.collection.collectionId}`} className="hover:text-amber-500">
+                    {nftDetail.collection.name}
+                  </a>
+                  <span>/</span>
+                </>
+              )}
+              <span className="truncate font-semibold text-slate-800 dark:text-slate-200">{nftDetail.name}</span>
+            </div>
+
+            <div className="grid gap-6 md:grid-cols-[340px_1fr]">
+              <div className="space-y-3">
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#161b22]">
+                  <NftPreview uri={nftDetail.uri} alt={nftDetail.name} />
+                </div>
+                {nftDetail.listed && nftDetail.listPriceSats && (
+                  <div className="rounded-xl border border-amber-400/50 bg-amber-500/10 p-4 text-xs">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                      À venda no Marketplace
+                    </p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-slate-900 dark:text-white">
+                      {formatPudim(nftDetail.listPriceSats, 4)} PUDIM
+                    </p>
+                    <div className="mt-2 space-y-1 text-slate-700 dark:text-slate-300">
+                      {nftDetail.sellerAddress && (
+                        <p>
+                          Vendedor:{' '}
+                          <a
+                            href={`#/address/${encodeURIComponent(nftDetail.sellerHandle ?? nftDetail.sellerAddress)}`}
+                            className="font-mono text-sky-600 hover:underline dark:text-sky-400"
+                          >
+                            {nftDetail.sellerHandle ?? shorten(nftDetail.sellerAddress, 10, 8)}
+                          </a>
+                        </p>
+                      )}
+                      {nftDetail.listedHeight !== null && (
+                        <p>
+                          Anunciado no bloco:{' '}
+                          <a href={`#/block/${nftDetail.listedHeight}`} className="font-mono text-sky-600 hover:underline dark:text-sky-400">
+                            #{nftDetail.listedHeight}
+                          </a>
+                        </p>
+                      )}
+                      {nftDetail.restricted && (
+                        <div className="pt-1">
+                          <span className="rounded bg-purple-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:text-purple-300">
+                            Venda restrita
+                          </span>
+                          {nftDetail.allowedBuyers.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1.5">
+                              {nftDetail.allowedBuyers.map((b) => (
+                                <a
+                                  key={b.address}
+                                  href={`#/address/${encodeURIComponent(b.handle ?? b.address)}`}
+                                  className="rounded border border-purple-500/30 px-1.5 py-0.5 font-mono text-[11px] hover:underline"
+                                >
+                                  {b.handle ?? shorten(b.address, 8, 6)}
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="text-2xl font-bold">{nftDetail.name}</h1>
+                    {nftDetail.active ? (
+                      <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                        Ativo
+                      </span>
+                    ) : (
+                      <span className="rounded bg-red-500/15 px-2 py-0.5 text-[11px] font-semibold text-red-600 dark:text-red-400">
+                        Queimado
+                      </span>
+                    )}
+                    {nftDetail.listed && (
+                      <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                        No Marketplace
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 flex items-center gap-2 break-all font-mono text-xs text-slate-500 dark:text-slate-400">
+                    ID: {nftDetail.nftId}
+                    <CopyButton text={nftDetail.nftId} />
                   </p>
-                  {n.listed && n.listPriceSats && (
-                    <p className="mt-0.5 text-xs font-bold text-amber-600 dark:text-amber-400">
-                      {formatPudim(n.listPriceSats, 2)} PUDIM
+                  {nftDetail.description && (
+                    <p className="mt-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm leading-relaxed dark:border-slate-800 dark:bg-[#161b22]">
+                      {nftDetail.description}
                     </p>
                   )}
                 </div>
-              ))}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs dark:border-slate-800 dark:bg-[#161b22]">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      Dono Atual
+                    </p>
+                    {nftDetail.active && nftDetail.ownerAddress ? (
+                      <a
+                        href={`#/address/${encodeURIComponent(nftDetail.ownerHandle ?? nftDetail.ownerAddress)}`}
+                        className="mt-1 block truncate font-mono font-semibold text-sky-600 hover:underline dark:text-sky-400"
+                      >
+                        {nftDetail.ownerHandle ?? shorten(nftDetail.ownerAddress, 10, 8)}
+                      </a>
+                    ) : (
+                      <p className="mt-1 font-semibold text-red-500">Queimado</p>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs dark:border-slate-800 dark:bg-[#161b22]">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      Criador
+                    </p>
+                    {nftDetail.creatorAddress ? (
+                      <a
+                        href={`#/address/${encodeURIComponent(nftDetail.creatorHandle ?? nftDetail.creatorAddress)}`}
+                        className="mt-1 block truncate font-mono font-semibold text-sky-600 hover:underline dark:text-sky-400"
+                      >
+                        {nftDetail.creatorHandle ?? shorten(nftDetail.creatorAddress, 10, 8)}
+                      </a>
+                    ) : (
+                      <p className="mt-1 text-slate-500">—</p>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs dark:border-slate-800 dark:bg-[#161b22]">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      Coleção
+                    </p>
+                    {nftDetail.collection ? (
+                      <a
+                        href={`#/collection/${nftDetail.collection.collectionId}`}
+                        className="mt-1 block truncate font-semibold text-amber-600 hover:underline dark:text-amber-400"
+                      >
+                        {nftDetail.collection.name}
+                      </a>
+                    ) : (
+                      <p className="mt-1 text-slate-500">Sem coleção</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs dark:border-slate-800 dark:bg-[#161b22]">
+                  <h2 className="mb-3 text-sm font-semibold">Detalhes Técnicos</h2>
+                  <dl className="grid gap-2.5 sm:grid-cols-[150px_1fr]">
+                    <dt className="text-slate-500 dark:text-slate-400">TX de Criação</dt>
+                    <dd className="flex items-center gap-2 break-all font-mono">
+                      <a href={`#/tx/${nftDetail.nftId}`} className="text-sky-600 hover:underline dark:text-sky-400">
+                        {shorten(nftDetail.nftId, 14, 12)}
+                      </a>
+                      <CopyButton text={nftDetail.nftId} />
+                    </dd>
+                    <dt className="text-slate-500 dark:text-slate-400">Bloco de Criação</dt>
+                    <dd className="font-mono">
+                      <a href={`#/block/${nftDetail.mintedHeight}`} className="text-sky-600 hover:underline dark:text-sky-400">
+                        #{nftDetail.mintedHeight}
+                      </a>
+                    </dd>
+                    <dt className="text-slate-500 dark:text-slate-400">Última Atualização</dt>
+                    <dd className="font-mono">
+                      <a href={`#/block/${nftDetail.updatedHeight}`} className="text-sky-600 hover:underline dark:text-sky-400">
+                        #{nftDetail.updatedHeight}
+                      </a>
+                    </dd>
+                    {nftDetail.active && nftDetail.txid && (
+                      <>
+                        <dt className="text-slate-500 dark:text-slate-400">UTXO Atual</dt>
+                        <dd className="break-all font-mono">
+                          <a href={`#/tx/${nftDetail.txid}`} className="text-sky-600 hover:underline dark:text-sky-400">
+                            {shorten(nftDetail.txid, 12, 8)}:{nftDetail.vout}
+                          </a>
+                        </dd>
+                      </>
+                    )}
+                    {nftDetail.contentHash && (
+                      <>
+                        <dt className="text-slate-500 dark:text-slate-400">SHA-256</dt>
+                        <dd className="flex items-center gap-2 break-all font-mono">
+                          <span>{shorten(nftDetail.contentHash, 14, 12)}</span>
+                          <CopyButton text={nftDetail.contentHash} />
+                        </dd>
+                      </>
+                    )}
+                    <dt className="text-slate-500 dark:text-slate-400">URI da Mídia</dt>
+                    <dd className="flex items-center gap-2 break-all font-mono">
+                      {(() => {
+                        const ext = safeExternalUri(nftDetail.uri);
+                        return ext ? (
+                          <a
+                            href={ext}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-sky-600 hover:underline dark:text-sky-400"
+                          >
+                            <span>{nftDetail.uri}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        ) : (
+                          <span>{nftDetail.uri || '—'}</span>
+                        );
+                      })()}
+                      {nftDetail.uri && <CopyButton text={nftDetail.uri} />}
+                    </dd>
+                  </dl>
+                </div>
+              </div>
             </div>
+
+            <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#161b22]">
+              <h2 className="flex items-center gap-2 border-b border-slate-200 px-4 py-3 text-sm font-semibold dark:border-slate-800">
+                <History className="h-4 w-4 text-amber-500" />
+                Histórico de Transações ({nftDetail.history.length})
+              </h2>
+              {nftDetail.history.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-500">Nenhuma transação registrada para este NFT.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                      <tr>
+                        <th className="px-4 py-2.5">Evento</th>
+                        <th className="px-4 py-2.5">De</th>
+                        <th className="px-4 py-2.5">Para</th>
+                        <th className="px-4 py-2.5 text-right">Valor</th>
+                        <th className="px-4 py-2.5">Bloco / Data</th>
+                        <th className="px-4 py-2.5">Transação</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {nftDetail.history.map((h) => (
+                        <tr key={h.txid} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="px-4 py-2.5">
+                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                              {h.label}
+                            </span>
+                            {h.uri && (
+                              <p className="mt-1 max-w-[200px] truncate font-mono text-[10px] text-slate-500" title={h.uri}>
+                                {h.uri}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono">
+                            {h.fromAddress ? (
+                              <a
+                                href={`#/address/${encodeURIComponent(h.fromHandle ?? h.fromAddress)}`}
+                                className="text-sky-600 hover:underline dark:text-sky-400"
+                              >
+                                {h.fromHandle ?? shorten(h.fromAddress, 8, 6)}
+                              </a>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono">
+                            {h.toAddress ? (
+                              <a
+                                href={`#/address/${encodeURIComponent(h.toHandle ?? h.toAddress)}`}
+                                className="text-sky-600 hover:underline dark:text-sky-400"
+                              >
+                                {h.toHandle ?? shorten(h.toAddress, 8, 6)}
+                              </a>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono font-semibold">
+                            {h.priceSats ? `${formatPudim(h.priceSats, 2)} PUDIM` : '—'}
+                          </td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">
+                            <a href={`#/block/${h.height}`} className="font-mono text-sky-600 hover:underline dark:text-sky-400">
+                              #{h.height}
+                            </a>
+                            <span className="block text-[10px] text-slate-500">{formatDateTime(h.timestamp)}</span>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono">
+                            <a href={`#/tx/${h.txid}`} className="text-sky-600 hover:underline dark:text-sky-400">
+                              {shorten(h.txid, 8, 6)}
+                            </a>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {route.name === 'collections' && collections && (
+          <section className="space-y-4">
+            <h1 className="flex items-center gap-2 text-lg font-bold">
+              <FolderOpen className="h-5 w-5 text-amber-500" />
+              Coleções ({collections.collections.length})
+            </h1>
+            {collections.collections.length === 0 ? (
+              <p className="rounded-xl border border-slate-200 bg-white py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-[#161b22]">
+                Nenhuma coleção criada ainda.
+              </p>
+            ) : (
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {collections.collections.map((c) => (
+                  <a
+                    key={c.collectionId}
+                    href={`#/collection/${c.collectionId}`}
+                    className="group rounded-xl border border-slate-200 bg-white p-4 transition hover:border-amber-500/60 dark:border-slate-800 dark:bg-[#161b22]"
+                  >
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {c.previewUris.length > 0 ? (
+                        c.previewUris.map((u, idx) => (
+                          <NftPreview key={`${c.collectionId}-${idx}`} uri={u} alt={c.name} />
+                        ))
+                      ) : (
+                        <div className="col-span-4 flex aspect-[4/1] items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-400 dark:bg-slate-800">
+                          Sem NFTs ainda
+                        </div>
+                      )}
+                    </div>
+                    <h2 className="mt-3 truncate text-base font-bold group-hover:text-amber-600 dark:group-hover:text-amber-400">
+                      {c.name}
+                    </h2>
+                    {c.description && (
+                      <p className="mt-0.5 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">{c.description}</p>
+                    )}
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono text-slate-500 dark:text-slate-400">
+                        Criador: {c.creatorHandle ?? shorten(c.creatorAddress, 6, 4)}
+                      </span>
+                      <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono font-semibold text-amber-700 dark:text-amber-400">
+                        {c.mintedCount}/{c.maxSupply === 0 ? '∞' : c.maxSupply} NFTs
+                      </span>
+                    </div>
+                    {c.floorPriceSats && (
+                      <p className="mt-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        Menor preço: {formatPudim(c.floorPriceSats, 2)} PUDIM ({c.listedCount} à venda)
+                      </p>
+                    )}
+                  </a>
+                ))}
+              </div>
+            )}
           </section>
+        )}
+
+        {route.name === 'collection' && collectionDetail && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <a href="#/collections" className="hover:text-amber-500">Coleções</a>
+              <span>/</span>
+              <span className="font-semibold text-slate-800 dark:text-slate-200">{collectionDetail.collection.name}</span>
+            </div>
+
+            <div>
+              <h1 className="flex items-center gap-2 text-2xl font-bold">
+                <FolderOpen className="h-6 w-6 text-amber-500" />
+                {collectionDetail.collection.name}
+              </h1>
+              <p className="mt-0.5 flex items-center gap-2 break-all font-mono text-xs text-slate-500 dark:text-slate-400">
+                ID: {collectionDetail.collection.collectionId}
+                <CopyButton text={collectionDetail.collection.collectionId} />
+              </p>
+              {collectionDetail.collection.description && (
+                <p className="mt-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm dark:border-slate-800 dark:bg-[#161b22]">
+                  {collectionDetail.collection.description}
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <StatCard
+                label="Criador"
+                value={
+                  collectionDetail.collection.creatorHandle ??
+                  shorten(collectionDetail.collection.creatorAddress, 6, 4)
+                }
+              />
+              <StatCard
+                label="Cunhados / Máximo"
+                value={`${collectionDetail.collection.mintedCount} / ${collectionDetail.collection.maxSupply === 0 ? '∞' : collectionDetail.collection.maxSupply}`}
+              />
+              <StatCard
+                label="À Venda / Floor"
+                value={String(collectionDetail.collection.listedCount)}
+                sub={
+                  collectionDetail.collection.floorPriceSats
+                    ? `${formatPudim(collectionDetail.collection.floorPriceSats, 2)} PUDIM`
+                    : 'Sem anúncios'
+                }
+              />
+              <StatCard
+                label="Bloco de Criação"
+                value={`#${collectionDetail.collection.createdHeight}`}
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-3 text-xs">
+              <a
+                href={`#/address/${encodeURIComponent(collectionDetail.collection.creatorHandle ?? collectionDetail.collection.creatorAddress)}`}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 hover:border-amber-500 dark:border-slate-700"
+              >
+                Perfil do Criador »
+              </a>
+              <a
+                href={`#/tx/${collectionDetail.collection.txid}`}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 hover:border-amber-500 dark:border-slate-700"
+              >
+                Transação de Criação »
+              </a>
+              <a
+                href={`#/block/${collectionDetail.collection.createdHeight}`}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 hover:border-amber-500 dark:border-slate-700"
+              >
+                Bloco #{collectionDetail.collection.createdHeight} »
+              </a>
+            </div>
+
+            <section className="space-y-3">
+              <h2 className="text-sm font-semibold">NFTs da Coleção ({collectionDetail.nfts.length})</h2>
+              {collectionDetail.nfts.length === 0 ? (
+                <p className="rounded-xl border border-slate-200 bg-white py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-[#161b22]">
+                  Nenhum NFT ativo nesta coleção.
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {collectionDetail.nfts.map((n) => (
+                    <NftCard key={n.nftId} n={n} />
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
         )}
 
         {route.name === 'handles' && handles && (

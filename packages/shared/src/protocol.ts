@@ -93,6 +93,7 @@ export interface DecodedAssetDetails {
   name?: string;
   description?: string;
   uri?: string;
+  collectionId?: string;
   nftId?: string;
   nftIds?: string[];
   priceSats?: string;
@@ -134,11 +135,19 @@ export function decodeAssetOpReturnHex(scriptPubKeyHex: string): DecodedAssetDet
 
   if (opcode === ASSET_OPCODES.NFT_MINT) {
     const hasCol = data[6] === 1;
+    const collectionId = hasCol && data.length >= 39 ? uint256LEToHex(data.subarray(7, 39)) : undefined;
     const pos = hasCol ? 7 + 32 : 7;
     const name = readString8(data, pos);
     const desc = name ? readString8(data, name.next) : null;
     const uri = desc ? readString8(data, desc.next) : null;
-    return { opcode, label: 'NFT criado', name: name?.value, description: desc?.value, uri: uri?.value };
+    return {
+      opcode,
+      label: 'NFT criado',
+      collectionId,
+      name: name?.value,
+      description: desc?.value,
+      uri: uri?.value,
+    };
   }
 
   if (opcode === ASSET_OPCODES.NFT_TRANSFER || opcode === ASSET_OPCODES.NFT_BURN) {

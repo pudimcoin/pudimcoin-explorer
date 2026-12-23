@@ -86,6 +86,19 @@ export interface RpcProfileResult {
   nft_count?: number;
 }
 
+export interface RpcCollectionItem {
+  collection_id: string;
+  name: string;
+  description: string;
+  creator_address: string;
+  max_supply: number;
+  minted_count: number;
+  txid: string;
+  vout: number;
+  created_height: number;
+  active: boolean;
+}
+
 export interface RpcNftItem {
   nft_id: string;
   collection_id: string;
@@ -98,6 +111,8 @@ export interface RpcNftItem {
   owner_handle: string;
   creator_handle: string;
   listed: boolean;
+  txid?: string;
+  vout?: number;
   minted_height: number;
   updated_height: number;
   active: boolean;
@@ -105,8 +120,12 @@ export interface RpcNftItem {
 
 export interface RpcListingItem {
   nft_id: string;
+  seller_address?: string;
+  seller_handle?: string;
   price: number;
+  listed_height?: number;
   restricted: boolean;
+  allowed_buyers?: Array<{ address: string; handle: string }>;
 }
 
 export class PudimRpcClient {
@@ -211,11 +230,46 @@ export class PudimRpcClient {
     }
   }
 
-  async listNfts(count = 1000, skip = 0): Promise<RpcNftItem[]> {
+  async getCollection(collectionId: string): Promise<RpcCollectionItem | null> {
     try {
-      return await this.call<RpcNftItem[]>('listnfts', [count, skip]);
+      return await this.call<RpcCollectionItem>('getcollection', [collectionId]);
+    } catch (err) {
+      if (err instanceof RpcError && err.code === -5) return null;
+      throw err;
+    }
+  }
+
+  async listCollections(count = 500, skip = 0): Promise<RpcCollectionItem[]> {
+    try {
+      return await this.call<RpcCollectionItem[]>('listcollections', [count, skip]);
     } catch {
       return [];
+    }
+  }
+
+  async getNft(nftId: string): Promise<RpcNftItem | null> {
+    try {
+      return await this.call<RpcNftItem>('getnft', [nftId]);
+    } catch (err) {
+      if (err instanceof RpcError && err.code === -5) return null;
+      throw err;
+    }
+  }
+
+  async listNfts(count = 1000, skip = 0, collectionId?: string): Promise<RpcNftItem[]> {
+    try {
+      return await this.call<RpcNftItem[]>('listnfts', collectionId ? [count, skip, collectionId] : [count, skip]);
+    } catch {
+      return [];
+    }
+  }
+
+  async getListing(nftId: string): Promise<RpcListingItem | null> {
+    try {
+      return await this.call<RpcListingItem>('getlisting', [nftId]);
+    } catch (err) {
+      if (err instanceof RpcError && err.code === -5) return null;
+      throw err;
     }
   }
 

@@ -5,22 +5,27 @@ import {
   BlockDetailSchema,
   BlocksListResponseSchema,
   ChartsResponseSchema,
+  CollectionDetailSchema,
+  CollectionsResponseSchema,
   decodeAssetOpReturnHex,
   HandlesResponseSchema,
   MAX_MONEY_SATS,
   MempoolResponseSchema,
+  NftDetailSchema,
   NftsResponseSchema,
   PeersResponseSchema,
   RichListResponseSchema,
   SearchResponseSchema,
   StatsResponseSchema,
   TxDetailSchema,
+  type SearchResultItem,
 } from '@pudimcoin-explorer/shared';
 import type { AppEnv } from './env.js';
 import type { ExplorerEventHub } from './events.js';
 import type { ExplorerIndexer } from './indexer.js';
 import { fetchSafeExternalMedia, isAllowedInlineMime, MAX_MEDIA_BYTES } from './media.js';
 import type { PudimRpcClient, RpcBlockTxVout } from './rpc.js';
+import { normalizeSearchText, scoreField, tokenizeSearchText } from './search.js';
 
 function pudimToSats(value: number): bigint {
   return BigInt(Math.round(value * 100_000_000));
@@ -264,6 +269,8 @@ export function registerRoutes(
         label: decoded.label,
         handle: decoded.handle ?? null,
         bio: decoded.bio ?? null,
+        collectionId:
+          decoded.opcode === 0x10 ? tx.txid : decoded.opcode === 0x11 ? (decoded.collectionId ?? null) : null,
         collectionName: decoded.opcode === 0x10 ? (decoded.name ?? null) : null,
         priceSats: decoded.priceSats ?? null,
         restricted: Boolean(decoded.restricted),
@@ -311,12 +318,14 @@ export function registerRoutes(
       if (!valid) return reply.status(400).send({ error: 'Endereço inválido.' });
     }
 
-    const [profile, allNfts, listings] = await Promise.all([
+    const [profile, allNfts, listings, collections] = await Promise.all([
       rpc.getProfile(address),
       rpc.listNfts(1000, 0),
       rpc.listListings(1000, 0),
+      rpc.listCollections(1000, 0),
     ]);
     const listingMap = new Map(listings.map((l) => [l.nft_id.toLowerCase(), l]));
+    const collectionNameMap = new Map(collections.map((c) => [c.collection_id.toLowerCase(), c.name]));
     const stats = indexer.getAddressStats(address);
     const tip = Math.max(indexer.getNodeHeight(), indexer.getIndexedHeight(), 0);
     const history = indexer.getAddressHistory(address, 50).map((h) => ({
@@ -335,6 +344,7 @@ export function registerRoutes(
         return {
           nftId: n.nft_id,
           collectionId: n.collection_id ?? '',
+          collectionName: n.collection_id ? (collectionNameMap.get(n.collection_id.toLowerCase()) ?? null) : null,
           name: n.name,
           description: n.description,
           uri: n.uri,
@@ -401,8 +411,13 @@ export function registerRoutes(
 
   app.get('/api/nfts', async (req) => {
     const onlyListed = (req.query as { listed?: string }).listed === 'true';
-    const [allNfts, listings] = await Promise.all([rpc.listNfts(1000, 0), rpc.listListings(1000, 0)]);
+    const [allNfts, listings, collections] = await Promise.all([
+      rpc.listNfts(1000, 0),
+      rpc.listListings(1000, 0),
+      rpc.listCollections(1000, 0),
+    ]);
     const listingMap = new Map(listings.map((l) => [l.nft_id.toLowerCase(), l]));
+    const collectionNameMap = new Map(collections.map((c) => [c.collection_id.toLowerCase(), c.name]));
     const nfts = allNfts
       .filter((n) => n.active && (!onlyListed || n.listed))
       .map((n) => {
@@ -410,6 +425,7 @@ export function registerRoutes(
         return {
           nftId: n.nft_id,
           collectionId: n.collection_id ?? '',
+          collectionName: n.collection_id ? (collectionNameMap.get(n.collection_id.toLowerCase()) ?? null) : null,
           name: n.name,
           description: n.description,
           uri: n.uri,
@@ -426,6 +442,260 @@ export function registerRoutes(
         };
       });
     return NftsResponseSchema.parse({ nfts });
+  });
+
+  app.get('/api/nft/:id', async (req, reply) => {
+    const nftId = ((req.params as { id?: string }).id ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(nftId)) {
+      return reply.status(400).send({ error: 'ID de NFT inválido.' });
+    }
+    const [nft, handles] = await Promise.all([rpc.getNft(nftId), rpc.listHandles(1000, 0)]);
+    const addrToHandle = new Map(handles.filter((h) => h.active).map((h) => [h.address, h.handle]));
+    const historyRows = indexer.getNftHistory(nftId, 100);
+    const tip = Math.max(indexer.getNodeHeight(), indexer.getIndexedHeight(), 0);
+    const history = historyRows.map((h) => ({
+      txid: h.txid,
+      height: h.height,
+      timestamp: h.timestamp,
+      confirmations: Math.max(1, tip - h.height + 1),
+      opcode: h.opcode,
+      label: h.label,
+      fromAddress: h.from_address,
+      fromHandle: h.from_address ? (addrToHandle.get(h.from_address) ?? null) : null,
+      toAddress: h.to_address,
+      toHandle: h.to_address ? (addrToHandle.get(h.to_address) ?? null) : null,
+      priceSats: h.price_sats,
+      uri: h.uri,
+    }));
+
+    if (!nft) {
+      if (historyRows.length === 0) {
+        return reply.status(404).send({ error: 'NFT não encontrado.' });
+      }
+      const mintRow = historyRows.find((r) => r.opcode === 0x11) ?? historyRows[historyRows.length - 1]!;
+      const latestRow = historyRows[0]!;
+      let name = nftId.slice(0, 12);
+      let description = '';
+      let collectionId = '';
+      let uri = latestRow.uri ?? mintRow.uri ?? '';
+      let collection: {
+        collectionId: string;
+        name: string;
+        description: string;
+        maxSupply: number;
+        mintedCount: number;
+      } | null = null;
+      try {
+        const blockInfo = indexer.getTxBlockInfo(mintRow.txid);
+        const mintTx = await rpc.getRawTransaction(mintRow.txid, blockInfo?.hash);
+        for (const o of mintTx.vout) {
+          const parsed = decodeAssetOpReturnHex(o.scriptPubKey.hex);
+          if (parsed && parsed.opcode === 0x11) {
+            if (parsed.name) name = parsed.name;
+            if (parsed.description) description = parsed.description;
+            if (parsed.uri) uri = latestRow.uri ?? parsed.uri;
+            if (parsed.collectionId) {
+              collectionId = parsed.collectionId;
+              const col = await rpc.getCollection(collectionId);
+              if (col) {
+                collection = {
+                  collectionId: col.collection_id,
+                  name: col.name,
+                  description: col.description,
+                  maxSupply: col.max_supply,
+                  mintedCount: col.minted_count,
+                };
+              }
+            }
+            break;
+          }
+        }
+      } catch {
+        // Keep history-derived fallback fields.
+      }
+      const creatorAddress = mintRow.to_address ?? '';
+      return NftDetailSchema.parse({
+        nftId,
+        collectionId,
+        collectionName: collection?.name ?? null,
+        name,
+        description,
+        uri,
+        contentHash: '',
+        ownerAddress: '',
+        ownerHandle: null,
+        creatorAddress,
+        creatorHandle: creatorAddress ? (addrToHandle.get(creatorAddress) ?? null) : null,
+        listed: false,
+        listPriceSats: null,
+        restricted: false,
+        mintedHeight: mintRow.height,
+        updatedHeight: latestRow.height,
+        active: false,
+        txid: '',
+        vout: 0,
+        sellerAddress: null,
+        sellerHandle: null,
+        listedHeight: null,
+        allowedBuyers: [],
+        collection,
+        history,
+      });
+    }
+
+    const [listing, col] = await Promise.all([
+      nft.listed ? rpc.getListing(nftId) : Promise.resolve(null),
+      nft.collection_id ? rpc.getCollection(nft.collection_id) : Promise.resolve(null),
+    ]);
+    return NftDetailSchema.parse({
+      nftId: nft.nft_id,
+      collectionId: nft.collection_id ?? '',
+      collectionName: col?.name ?? null,
+      name: nft.name,
+      description: nft.description,
+      uri: nft.uri,
+      contentHash: nft.content_hash ?? '',
+      ownerAddress: nft.owner_address,
+      ownerHandle: nft.owner_handle || null,
+      creatorAddress: nft.creator_address,
+      creatorHandle: nft.creator_handle || null,
+      listed: Boolean(nft.listed),
+      listPriceSats: listing ? pudimToSats(listing.price).toString() : null,
+      restricted: Boolean(listing?.restricted),
+      mintedHeight: nft.minted_height,
+      updatedHeight: nft.updated_height,
+      active: Boolean(nft.active),
+      txid: nft.txid ?? '',
+      vout: nft.vout ?? 0,
+      sellerAddress: listing?.seller_address ?? null,
+      sellerHandle: listing?.seller_handle || null,
+      listedHeight: listing?.listed_height ?? null,
+      allowedBuyers: (listing?.allowed_buyers ?? []).map((b) => ({
+        address: b.address,
+        handle: b.handle || null,
+      })),
+      collection: col
+        ? {
+            collectionId: col.collection_id,
+            name: col.name,
+            description: col.description,
+            maxSupply: col.max_supply,
+            mintedCount: col.minted_count,
+          }
+        : null,
+      history,
+    });
+  });
+
+  app.get('/api/collections', async () => {
+    const [collections, allNfts, listings, handles] = await Promise.all([
+      rpc.listCollections(1000, 0),
+      rpc.listNfts(1000, 0),
+      rpc.listListings(1000, 0),
+      rpc.listHandles(1000, 0),
+    ]);
+    const addrToHandle = new Map(handles.filter((h) => h.active).map((h) => [h.address, h.handle]));
+    const listingMap = new Map(listings.map((l) => [l.nft_id.toLowerCase(), l]));
+    const items = collections
+      .filter((c) => c.active)
+      .map((c) => {
+        const colId = c.collection_id.toLowerCase();
+        const colNfts = allNfts.filter((n) => n.active && n.collection_id.toLowerCase() === colId);
+        let listedCount = 0;
+        let floor: bigint | null = null;
+        for (const n of colNfts) {
+          const lst = listingMap.get(n.nft_id.toLowerCase());
+          if (lst) {
+            listedCount += 1;
+            const p = pudimToSats(lst.price);
+            if (floor === null || p < floor) floor = p;
+          }
+        }
+        return {
+          collectionId: c.collection_id,
+          name: c.name,
+          description: c.description,
+          creatorAddress: c.creator_address,
+          creatorHandle: addrToHandle.get(c.creator_address) ?? null,
+          maxSupply: c.max_supply,
+          mintedCount: c.minted_count,
+          txid: c.txid,
+          createdHeight: c.created_height,
+          active: Boolean(c.active),
+          listedCount,
+          floorPriceSats: floor !== null ? floor.toString() : null,
+          previewUris: colNfts.slice(0, 4).map((n) => n.uri),
+        };
+      });
+    return CollectionsResponseSchema.parse({ collections: items });
+  });
+
+  app.get('/api/collection/:id', async (req, reply) => {
+    const colId = ((req.params as { id?: string }).id ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(colId)) {
+      return reply.status(400).send({ error: 'ID de coleção inválido.' });
+    }
+    const [col, allNfts, listings, handles] = await Promise.all([
+      rpc.getCollection(colId),
+      rpc.listNfts(1000, 0, colId),
+      rpc.listListings(1000, 0),
+      rpc.listHandles(1000, 0),
+    ]);
+    if (!col) {
+      return reply.status(404).send({ error: 'Coleção não encontrada.' });
+    }
+    const addrToHandle = new Map(handles.filter((h) => h.active).map((h) => [h.address, h.handle]));
+    const listingMap = new Map(listings.map((l) => [l.nft_id.toLowerCase(), l]));
+    const activeNfts = allNfts.filter((n) => n.active);
+    let listedCount = 0;
+    let floor: bigint | null = null;
+    for (const n of activeNfts) {
+      const lst = listingMap.get(n.nft_id.toLowerCase());
+      if (lst) {
+        listedCount += 1;
+        const p = pudimToSats(lst.price);
+        if (floor === null || p < floor) floor = p;
+      }
+    }
+    const nfts = activeNfts.map((n) => {
+      const lst = listingMap.get(n.nft_id.toLowerCase());
+      return {
+        nftId: n.nft_id,
+        collectionId: n.collection_id ?? '',
+        collectionName: col.name,
+        name: n.name,
+        description: n.description,
+        uri: n.uri,
+        contentHash: n.content_hash ?? '',
+        ownerAddress: n.owner_address,
+        ownerHandle: n.owner_handle || null,
+        creatorAddress: n.creator_address,
+        creatorHandle: n.creator_handle || null,
+        listed: Boolean(n.listed),
+        listPriceSats: lst ? pudimToSats(lst.price).toString() : null,
+        restricted: Boolean(lst?.restricted),
+        mintedHeight: n.minted_height,
+        updatedHeight: n.updated_height,
+      };
+    });
+    return CollectionDetailSchema.parse({
+      collection: {
+        collectionId: col.collection_id,
+        name: col.name,
+        description: col.description,
+        creatorAddress: col.creator_address,
+        creatorHandle: addrToHandle.get(col.creator_address) ?? null,
+        maxSupply: col.max_supply,
+        mintedCount: col.minted_count,
+        txid: col.txid,
+        createdHeight: col.created_height,
+        active: Boolean(col.active),
+        listedCount,
+        floorPriceSats: floor !== null ? floor.toString() : null,
+        previewUris: nfts.slice(0, 4).map((n) => n.uri),
+      },
+      nfts,
+    });
   });
 
   app.get('/api/mempool', async () => {
@@ -477,40 +747,257 @@ export function registerRoutes(
   });
 
   app.get('/api/search', async (req) => {
-    const q = ((req.query as { q?: string }).q ?? '').trim();
-    if (!q) return SearchResponseSchema.parse({ type: 'not_found', target: null });
-    if (/^\d+$/.test(q)) {
-      try {
-        await rpc.getBlockHash(Number.parseInt(q, 10));
-        return SearchResponseSchema.parse({ type: 'block', target: q });
-      } catch {
-        return SearchResponseSchema.parse({ type: 'not_found', target: null });
+    const rawQuery = ((req.query as { q?: string }).q ?? '').trim();
+    const emptyCounts = { all: 0, block: 0, tx: 0, address: 0, handle: 0, nft: 0, collection: 0 };
+    if (!rawQuery) {
+      return SearchResponseSchema.parse({ query: rawQuery, results: [], counts: emptyCounts });
+    }
+
+    const qNorm = normalizeSearchText(rawQuery);
+    const qTokens = tokenizeSearchText(rawQuery);
+    const qNoHash = qNorm.replace(/^#/, '');
+    const results: SearchResultItem[] = [];
+    const seen = new Set<string>();
+    const addResult = (item: SearchResultItem) => {
+      const key = `${item.kind}:${item.id.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      results.push(item);
+    };
+
+    const [handles, collections, allNfts, listings] = await Promise.all([
+      rpc.listHandles(1000, 0),
+      rpc.listCollections(1000, 0),
+      rpc.listNfts(1000, 0),
+      rpc.listListings(1000, 0),
+    ]);
+    const addrToHandle = new Map(handles.filter((h) => h.active).map((h) => [h.address, h.handle]));
+    const listingMap = new Map(listings.map((l) => [l.nft_id.toLowerCase(), l]));
+    const colMap = new Map(collections.map((c) => [c.collection_id.toLowerCase(), c]));
+    const firstNftByCol = new Map<string, string>();
+    for (const n of allNfts) {
+      if (n.active && n.collection_id && !firstNftByCol.has(n.collection_id.toLowerCase())) {
+        firstNftByCol.set(n.collection_id.toLowerCase(), n.uri);
       }
     }
-    if (q.startsWith('@')) {
-      const h = await rpc.getHandle(q.slice(1).toLowerCase());
-      if (h?.active) return SearchResponseSchema.parse({ type: 'address', target: h.handle });
-      return SearchResponseSchema.parse({ type: 'not_found', target: null });
+
+    for (const b of indexer.searchBlocks(rawQuery, 15)) {
+      const exactHeight = /^\d+$/.test(qNoHash) && String(b.height) === qNoHash;
+      const exactHash = b.hash.toLowerCase() === qNorm;
+      const score = exactHeight || exactHash ? 220 : /^\d+$/.test(qNoHash) ? 115 : 135;
+      addResult({
+        kind: 'block',
+        id: String(b.height),
+        title: `Bloco #${b.height}`,
+        subtitle: b.hash,
+        badge: `${b.tx_count} TX${b.tx_count === 1 ? '' : 's'}`,
+        uri: null,
+        score,
+        height: b.height,
+        timestamp: b.time,
+      });
     }
-    if (/^[0-9a-fA-F]{64}$/.test(q)) {
+
+    if (/^[0-9a-f]{64}$/.test(qNorm)) {
+      const blockInfo = indexer.getTxBlockInfo(qNorm);
       try {
-        await rpc.getBlock(q);
-        return SearchResponseSchema.parse({ type: 'block', target: q.toLowerCase() });
+        const tx = await rpc.getRawTransaction(qNorm, blockInfo?.hash);
+        addResult({
+          kind: 'tx',
+          id: tx.txid,
+          title: `TX ${tx.txid.slice(0, 12)}...${tx.txid.slice(-8)}`,
+          subtitle: tx.txid,
+          badge: blockInfo ? `Bloco #${blockInfo.height}` : 'Mempool',
+          uri: null,
+          score: 215,
+          height: blockInfo?.height ?? null,
+          timestamp: tx.time ?? null,
+        });
       } catch {
-        const blockInfo = indexer.getTxBlockInfo(q.toLowerCase());
-        try {
-          await rpc.getRawTransaction(q.toLowerCase(), blockInfo?.hash);
-          return SearchResponseSchema.parse({ type: 'tx', target: q.toLowerCase() });
-        } catch {
-          return SearchResponseSchema.parse({ type: 'not_found', target: null });
+        // Not a transaction.
+      }
+    }
+
+    const txRows = indexer.searchTxs(rawQuery, 15);
+    for (const t of txRows) {
+      const isHexMatch = /^[0-9a-f]{4,64}$/.test(qNorm);
+      addResult({
+        kind: 'tx',
+        id: t.txid,
+        title: t.asset_label ?? `TX ${t.txid.slice(0, 12)}...${t.txid.slice(-8)}`,
+        subtitle: t.txid,
+        badge: t.asset_label ? `Bloco #${t.height}` : `${t.height}`,
+        uri: null,
+        score: t.txid.toLowerCase() === qNorm ? 215 : isHexMatch ? 120 : 88,
+        height: t.height,
+        timestamp: t.timestamp,
+      });
+    }
+
+    if (qNorm.length >= 3 && !/^[0-9a-f]{4,64}$/.test(qNorm) && !/^\d+$/.test(qNoHash)) {
+      for (const t of indexer.getAssetTxs(300)) {
+        const labelScore = scoreField(qNorm, qTokens, t.asset_label, 20);
+        if (labelScore > 0) {
+          addResult({
+            kind: 'tx',
+            id: t.txid,
+            title: t.asset_label,
+            subtitle: t.txid,
+            badge: `Bloco #${t.height}`,
+            uri: null,
+            score: labelScore,
+            height: t.height,
+            timestamp: t.timestamp,
+          });
         }
       }
     }
-    const valid = await rpc.validateAddress(q).catch(() => false);
-    if (valid) return SearchResponseSchema.parse({ type: 'address', target: q });
-    const h = await rpc.getHandle(q.toLowerCase());
-    if (h?.active) return SearchResponseSchema.parse({ type: 'address', target: h.handle });
-    return SearchResponseSchema.parse({ type: 'not_found', target: null });
+
+    const activeHandles = handles.filter((h) => h.active);
+    const profilesByAddr = new Map<string, string>();
+    if (activeHandles.length <= 80 && qNorm.length >= 2) {
+      const profiles = await Promise.all(
+        activeHandles.map((h) => rpc.getProfile(h.address).catch(() => null)),
+      );
+      profiles.forEach((p, idx) => {
+        if (p?.bio) profilesByAddr.set(activeHandles[idx]!.address, p.bio);
+      });
+    }
+
+    for (const h of activeHandles) {
+      const bio = profilesByAddr.get(h.address) ?? '';
+      const bestScore = Math.max(
+        scoreField(qNorm, qTokens, h.handle, 95),
+        scoreField(qNorm, qTokens, h.name, 95),
+        scoreField(qNorm, qTokens, h.address, 65),
+        scoreField(qNorm, qTokens, bio, 55),
+      );
+      if (bestScore > 0) {
+        addResult({
+          kind: 'handle',
+          id: h.handle,
+          title: h.handle,
+          subtitle: bio ? `${bio} · ${h.address}` : h.address,
+          badge: `Bloco #${h.registered_height}`,
+          uri: null,
+          score: bestScore,
+          height: h.registered_height,
+          timestamp: null,
+        });
+      }
+    }
+
+    if (rawQuery.length >= 4 && !/\s/.test(rawQuery)) {
+      const isValidExact = await rpc.validateAddress(rawQuery).catch(() => false);
+      if (isValidExact) {
+        const stats = indexer.getAddressStats(rawQuery);
+        const h = addrToHandle.get(rawQuery) ?? null;
+        addResult({
+          kind: 'address',
+          id: rawQuery,
+          title: h ? `${h} (${rawQuery.slice(0, 10)}...)` : rawQuery,
+          subtitle: stats ? `${(Number(BigInt(stats.balance_sats)) / 1e8).toFixed(4)} PUDIM · ${stats.tx_count} TXs` : 'Endereço válido',
+          badge: h ? 'Com handle' : 'Endereço',
+          uri: null,
+          score: 210,
+          height: null,
+          timestamp: null,
+        });
+      }
+      for (const a of indexer.searchAddresses(rawQuery, 15)) {
+        const h = addrToHandle.get(a.address) ?? null;
+        addResult({
+          kind: 'address',
+          id: a.address,
+          title: h ? `${h} (${a.address.slice(0, 10)}...)` : a.address,
+          subtitle: `${(Number(BigInt(a.balance_sats)) / 1e8).toFixed(4)} PUDIM · ${a.tx_count} TXs`,
+          badge: h ? 'Com handle' : 'Endereço',
+          uri: null,
+          score: a.address.toLowerCase() === qNorm ? 210 : 140,
+          height: null,
+          timestamp: null,
+        });
+      }
+    }
+
+    const isShortNumeric = /^\d{1,5}$/.test(qNoHash);
+    for (const c of collections) {
+      if (!c.active) continue;
+      const creatorHandle = addrToHandle.get(c.creator_address) ?? '';
+      const bestScore = Math.max(
+        scoreField(qNorm, qTokens, c.name, 95),
+        scoreField(qNorm, qTokens, c.description, 65),
+        isShortNumeric ? 0 : scoreField(qNorm, qTokens, c.collection_id, 85),
+        isShortNumeric ? 0 : scoreField(qNorm, qTokens, creatorHandle, 50),
+        isShortNumeric ? 0 : scoreField(qNorm, qTokens, c.creator_address, 45),
+      );
+      if (bestScore > 0) {
+        addResult({
+          kind: 'collection',
+          id: c.collection_id,
+          title: c.name,
+          subtitle: c.description || `Criador: ${creatorHandle || c.creator_address}`,
+          badge: `${c.minted_count}/${c.max_supply === 0 ? '∞' : c.max_supply} NFTs`,
+          uri: firstNftByCol.get(c.collection_id.toLowerCase()) ?? null,
+          score: bestScore,
+          height: c.created_height,
+          timestamp: null,
+        });
+      }
+    }
+
+    for (const n of allNfts) {
+      if (!n.active) continue;
+      const col = n.collection_id ? colMap.get(n.collection_id.toLowerCase()) : undefined;
+      const lst = listingMap.get(n.nft_id.toLowerCase());
+      const bestScore = Math.max(
+        scoreField(qNorm, qTokens, n.name, 100),
+        scoreField(qNorm, qTokens, n.description, 75),
+        isShortNumeric ? 0 : scoreField(qNorm, qTokens, n.nft_id, 90),
+        scoreField(qNorm, qTokens, col?.name ?? '', 55),
+        isShortNumeric ? 0 : scoreField(qNorm, qTokens, n.owner_handle, 50),
+        isShortNumeric ? 0 : scoreField(qNorm, qTokens, n.owner_address, 45),
+        isShortNumeric ? 0 : scoreField(qNorm, qTokens, n.creator_handle, 50),
+        isShortNumeric ? 0 : scoreField(qNorm, qTokens, n.creator_address, 45),
+        isShortNumeric ? 0 : scoreField(qNorm, qTokens, n.uri, 40),
+      );
+      if (bestScore > 0) {
+        const subParts: string[] = [];
+        if (n.description) subParts.push(n.description);
+        if (col) subParts.push(`Coleção: ${col.name}`);
+        subParts.push(`Dono: ${n.owner_handle || n.owner_address}`);
+        addResult({
+          kind: 'nft',
+          id: n.nft_id,
+          title: n.name,
+          subtitle: subParts.join(' · '),
+          badge: lst ? `${lst.price} PUDIM` : n.listed ? 'À venda' : `Bloco #${n.minted_height}`,
+          uri: n.uri,
+          score: bestScore,
+          height: n.minted_height,
+          timestamp: null,
+        });
+      }
+    }
+
+    results.sort((a, b) => b.score - a.score || (b.height ?? 0) - (a.height ?? 0));
+    const topResults = results.slice(0, 80);
+    const counts = {
+      all: topResults.length,
+      block: 0,
+      tx: 0,
+      address: 0,
+      handle: 0,
+      nft: 0,
+      collection: 0,
+    };
+    for (const r of topResults) counts[r.kind] += 1;
+
+    return SearchResponseSchema.parse({
+      query: rawQuery,
+      results: topResults,
+      counts,
+    });
   });
 
   app.get('/api/media', async (req, reply) => {
